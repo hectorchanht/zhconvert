@@ -5,10 +5,10 @@
 // (b) diff report: convert-core processJob returns the exact changedLines
 //     indices for a mixed changed/unchanged text
 // (c) batch zip: uniqueZipName de-dupes colliding names with (2)/(3)
-//     suffixes and the names survive a real jszip round-trip
+//     suffixes and the names survive a real zip round-trip
 
 import iconv from 'iconv-lite';
-import JSZip from 'jszip';
+import { zipSync, unzipSync } from 'fflate';
 import { encodeTextBytes } from '../src/download-encoding.js';
 import { uniqueZipName } from '../src/batch-utils.js';
 import { processJob } from '../src/convert-core.js';
@@ -69,12 +69,10 @@ console.log('— (c) zip name de-dupe —');
   assert(n3 === 'a-converted (3).txt', 'third gets (3) — got ' + n3);
   assert(n4 === 'b-converted.epub', 'unrelated name unchanged');
 
-  const zip = new JSZip();
-  zip.file(n1, 'one');
-  zip.file(n2, 'two');
-  const bytes = await zip.generateAsync({ type: 'uint8array' });
-  const back = await JSZip.loadAsync(bytes);
-  const names = Object.keys(back.files).sort();
+  const enc = new TextEncoder();
+  const bytes = zipSync({ [n1]: enc.encode('one'), [n2]: enc.encode('two') });
+  const back = unzipSync(bytes);
+  const names = Object.keys(back).sort();
   assert(JSON.stringify(names) === JSON.stringify(['a-converted (2).txt', 'a-converted.txt']),
     'zip round-trip keeps both deduped names: ' + names.join(', '));
 }

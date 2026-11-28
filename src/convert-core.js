@@ -1,73 +1,106 @@
-// Conversion core — the whole pipeline in one environment-agnostic module.
-// It runs inside the Web Worker normally, and on the main thread as a
-// fallback (dynamic import) if the Worker cannot start. No DOM access.
+// Conversion core v2 — the whole pipeline in one environment-agnostic
+// module. It runs inside the Web Worker normally, and on the main thread
+// as a fallback (dynamic import) if the Worker cannot start. No DOM access.
+//
+// EVERY conversion goes through @dawn-studio/zh-convert — the string APIs
+// and, for files, the lib's file-level convertFile (0.6.0+; xlsx/pptx in
+// 0.7.0). There is deliberately NO format plumbing of our own here any
+// more: the site's old private SRT/VTT/LRC/ASS/JSON converters, its
+// JSZip EPUB pipeline and its HTML walker were all deleted when the lib
+// grew convertFile — one converter, one path (Dawn GOLD rule). What
+// remains in this file is job orchestration only: engine warming,
+// direction/config resolution, line-chunked progress for text, a
+// read-only preview extractor (EPUB/OOXML head text for the panes —
+// reading, never converting) and the EPUB DRM gate.
 //
 // Job protocol (see worker.js / main.js):
-//   job = { kind:'text',  text, ext, config, direction }
-//       | { kind:'line',  text, config, direction }        (one-liners, e.g. filenames)
-//       | { kind:'epub-inspect', buffer }
-//       | { kind:'epub',  buffer, config, direction }
+//   job = { kind:'text',    text, ext, config, direction, protectedWords }
+//       | { kind:'file',    buffer, name, config, direction, protectedWords }
+//       | { kind:'preview', buffer, name }
+//       | { kind:'line',    text, config, direction, protectedWords }
 //   emit.progress({ done, total, unit, headPreview })
 //   emit.stage('loading-engine', label) / emit.stage('engine-ready')
 // Results:
-//   text  -> { kind:'text', text }
-//   line  -> { kind:'line', text }
-//   epub-inspect -> { kind:'epub-meta', headText, totalChars, hanCount, totalDocs }
-//   epub  -> { kind:'epub', blob, totalDocs, changedDocs, headPreview, totalChars }
-//
-// LAZY dictionaries: the engine for the chosen config/direction is loaded
-// only when a job actually needs it, and the lib memoizes it afterwards.
+//   text    -> { kind:'text', text, changedLines, target, ms }
+//   file    -> { kind:'file', buffer, changed, target }
+//   preview -> { kind:'preview', headText, totalChars, hanCount }
+//   line    -> { kind:'line', text }
 
-import { warmScript, lockScriptSync, detectLang, convertWithConfig, warmConfig } from '@dawn-studio/zh-convert';
-import { inspectEpub, convertEpub } from './epub-core.js';
+import {
+  convertFile,
+  fileFormatOf,
+  detectLang,
+  warmScript,
+  warmConfig
+} from '@dawn-studio/zh-convert';
 
-// ---- engine ---------------------------------------------------------------
+export const DRM_ERROR = '呢本 EPUB 有 DRM 加密，處理唔到';
 
-async function warmEngine({ config, direction }, emit) {
-  let label;
-  if (config) label = `載入緊字庫… OpenCC ${config}（只載呢個）`;
-  else if (direction === 's2t') label = '載入緊字庫… 簡→繁';
-  else if (direction === 't2s') label = '載入緊字庫… 繁→簡';
-  else label = '載入緊字庫… 自動方向';
+// ---- settings resolution ----------------------------------------------------
+
+// The lib's file layer converts toward a ZhScript (繁/簡), with the
+// OpenCC config carried in opts — so each config maps to the script its
+// OUTPUT is written in. 繁→繁 configs (t2tw…) ride the zh-Hant path with
+// their config applied (the lib's opencc batch path honours opts.config
+// verbatim). The lib's OPENCC_CONFIGS table is the authority for which
+// configs exist.
+const CONFIG_TARGET = {
+  s2t: 'zh-Hant', s2tw: 'zh-Hant', s2hk: 'zh-Hant', s2twp: 'zh-Hant', s2hkp: 'zh-Hant',
+  t2s: 'zh-Hans', tw2s: 'zh-Hans', hk2s: 'zh-Hans', tw2sp: 'zh-Hans', hk2sp: 'zh-Hans',
+  t2tw: 'zh-Hant', tw2t: 'zh-Hant', t2hk: 'zh-Hant', hk2t: 'zh-Hant'
+};
+function targetForConfig(config) {
+  return CONFIG_TARGET[config] || (/^s2/.test(config) ? 'zh-Hant' : 'zh-Hans');
+}
+
+/**
+ * Resolve a job's settings to { target, opts } — target is the ZhScript
+ * to convert TO ('zh-Hant' | 'zh-Hans') or null when direction is 'auto'
+ * and the sample carries no convertible Chinese (en/ja/ko/empty).
+ * opts is the lib ConvertOptions/FileConvertOptions for the conversion.
+ */
+function resolveSettings({ config, direction, protectedWords }, sampleText) {
+  const extra = protectedWords && protectedWords.length ? { protectedWords } : {};
+  if (config) {
+    return { target: targetForConfig(config), opts: { engine: 'opencc', config, ...extra } };
+  }
+  if (direction === 's2t') return { target: 'zh-Hant', opts: { ...extra } };
+  if (direction === 't2s') return { target: 'zh-Hans', opts: { ...extra } };
+  // auto: detect from the sample; flip to the other script.
+  const d = detectLang(sampleText || '');
+  if (d === 'zh-Hans') return { target: 'zh-Hant', opts: { ...extra } };
+  if (d === 'zh-Hant') return { target: 'zh-Hans', opts: { ...extra } };
+  return { target: null, opts: { ...extra } };
+}
+
+async function warmEngine(settings, emit, sampleText) {
+  const { target } = resolveSettings(settings, sampleText);
   const stage = emit && typeof emit.stage === 'function' ? emit.stage : null;
+  let label;
+  if (settings.config) label = `載入緊字庫… OpenCC ${settings.config}（只載呢個）`;
+  else if (target === 'zh-Hant') label = '載入緊字庫… 簡→繁';
+  else if (target === 'zh-Hans') label = '載入緊字庫… 繁→簡';
+  else label = '載入緊字庫… 自動方向';
   if (stage) stage('loading-engine', label);
-  if (config) await warmConfig(config);
-  else if (direction === 's2t') await warmScript('zh-Hant');
-  else if (direction === 't2s') await warmScript('zh-Hans');
+  if (settings.config) await warmConfig(settings.config);
+  else if (target) await warmScript(target);
   else await Promise.allSettled([warmScript('zh-Hant'), warmScript('zh-Hans')]);
   if (stage) stage('engine-ready');
+  return target;
 }
 
-// Tongwen path (direction control): synchronous script lock.
-function segConvertSync(text, dir) {
-  if (!text) return text;
-  if (dir === 's2t') return lockScriptSync(text, 'zh-Hant');
-  if (dir === 't2s') return lockScriptSync(text, 'zh-Hans');
-  const d = detectLang(text);
-  if (d === 'zh-Hans') return lockScriptSync(text, 'zh-Hant');
-  if (d === 'zh-Hant') return lockScriptSync(text, 'zh-Hans');
-  return text; // en/ja/ko/empty passthrough
-}
+// ---- text pipeline ------------------------------------------------------------
+// Line-chunked so a 50k-line novel reports progress and never blocks the
+// worker in one giant call. Chunking is by whole lines and every format
+// the lib handles at text level is line-safe (plain/subtitle conversions
+// are line-wise; ASS override protection is per-line) — EXCEPT html and
+// json, whose structure can span lines: those go through convertFile in
+// ONE call (progress stays indeterminate via stage events).
 
-function makeSegConvert({ config, direction }) {
-  if (config) return async (text) => (text ? convertWithConfig(text, config) : text);
-  return async (text) => segConvertSync(text, direction);
-}
+const CHUNK_LINES = 400;
+const WHOLE_CALL_EXTS = new Set(['.html', '.htm', '.json']);
 
-// ---- text pipeline ----------------------------------------------------------
-
-const CHUNK_LINES = 500;
-
-async function convertChunk(lines, settings) {
-  if (settings.config) return convertWithConfig(lines.join('\n'), settings.config);
-  return lines.map((ln) => segConvertSync(ln, settings.direction)).join('\n');
-}
-
-// Compare source vs converted text line-by-line (trailing \r ignored —
-// the subtitle converters split on /\r?\n/ and re-join with '\n').
-// Returns the 0-based indices of changed lines, or null when the line
-// counts differ and no meaningful per-line alignment exists (JSON).
-function diffLineIndices(srcText, outText) {
+function diffChangedLines(srcText, outText) {
   const a = srcText.split('\n');
   const b = outText.split('\n');
   if (a.length !== b.length) return null;
@@ -78,212 +111,187 @@ function diffLineIndices(srcText, outText) {
   return idx;
 }
 
-// Returns { text, changedLines } — changedLines are 0-based indices into
-// text.split('\n'), computed per chunk as conversion proceeds (the
-// conversion is line-preserving, so comparing chunk in/out is exact and
-// costs almost nothing even on a 50k-line novel).
-async function lineConvert(text, settings, onProgress) {
+async function convertTextJob(job, emit) {
+  const started = performance.now();
+  const text = job.text || '';
+  const ext = (job.ext || '.txt').toLowerCase();
+  const filename = 'content' + ext;
+  const onProgress = typeof emit.progress === 'function' ? emit.progress : null;
+  const target = await warmEngine(job, emit, text.slice(0, 4000));
+  if (!target) {
+    return { kind: 'text', text, changedLines: [], target: null, ms: 0 };
+  }
+  const { opts } = resolveSettings(job, text.slice(0, 4000));
+
+  if (WHOLE_CALL_EXTS.has(ext)) {
+    const out = await convertFile(text, filename, target, opts);
+    const outText = typeof out === 'string' ? out : new TextDecoder().decode(out);
+    return {
+      kind: 'text',
+      text: outText,
+      changedLines: diffChangedLines(text, outText),
+      target,
+      ms: performance.now() - started
+    };
+  }
+
   const lines = text.split('\n');
   const total = lines.length;
-  const chunks = [];
+  const outChunks = [];
   const changedLines = [];
   let headPreview = '';
-  for (let i = 0; i < lines.length; i += CHUNK_LINES) {
-    const inChunk = lines.slice(i, i + CHUNK_LINES);
-    const outChunk = await convertChunk(inChunk, settings);
-    chunks.push(outChunk);
-    const outLines = outChunk.split('\n');
-    if (outLines.length === inChunk.length) {
-      for (let j = 0; j < inChunk.length; j++) {
-        if (outLines[j] !== inChunk[j]) changedLines.push(i + j);
+  for (let i = 0; i < total; i += CHUNK_LINES) {
+    const chunk = lines.slice(i, i + CHUNK_LINES).join('\n');
+    const out = await convertFile(chunk, filename, target, opts);
+    const outText = typeof out === 'string' ? out : new TextDecoder().decode(out);
+    outChunks.push(outText);
+    const outLines = outText.split('\n');
+    const inLines = chunk.split('\n');
+    if (outLines.length === inLines.length) {
+      for (let j = 0; j < inLines.length; j++) {
+        if (outLines[j] !== inLines[j]) changedLines.push(i + j);
       }
-    } else if (outChunk !== inChunk.join('\n')) {
-      // Line count changed (converters never touch '\n', so this is a
-      // belt-and-braces fallback): mark the whole chunk as changed.
-      for (let j = 0; j < inChunk.length; j++) changedLines.push(i + j);
+    } else if (outText !== chunk) {
+      for (let j = 0; j < inLines.length; j++) changedLines.push(i + j);
     }
-    if (!headPreview) headPreview = chunks[0].split('\n').slice(0, 12).join('\n');
-    if (onProgress) onProgress({ done: Math.min(i + CHUNK_LINES, total), total, unit: '行', headPreview });
-  }
-  return { text: chunks.join('\n'), changedLines };
-}
-
-// Format-aware converters: only human text, never timestamps/tags.
-async function convertSrt(text, seg, onProgress) {
-  const total = text.split(/\r?\n/).length;
-  const blocks = text.split(/\r?\n\r?\n/);
-  const out = [];
-  let lineNo = 0;
-  for (const block of blocks) {
-    const lines = block.split(/\r?\n/);
-    lineNo += lines.length + 1;
-    if (lines.length >= 3 && /^\d+$/.test(lines[0].trim()) && /-->/.test(lines[1])) {
-      const head = lines.slice(0, 2).join('\n');
-      const body = [];
-      for (const ln of lines.slice(2)) body.push(await seg(ln));
-      out.push(head + '\n' + body.join('\n'));
-    } else {
-      out.push(block);
-    }
-    if (out.length % 100 === 0 && onProgress) {
-      onProgress({ done: Math.min(lineNo, total), total, unit: '行', headPreview: out.slice(0, 4).join('\n\n') });
+    if (!headPreview) headPreview = outText.split('\n').slice(0, 12).join('\n');
+    if (onProgress) {
+      onProgress({ done: Math.min(i + CHUNK_LINES, total), total, unit: '行', headPreview });
     }
   }
-  return out.join('\n\n');
+  return {
+    kind: 'text',
+    text: outChunks.join('\n'),
+    changedLines,
+    target,
+    ms: performance.now() - started
+  };
 }
 
-async function convertVtt(text, seg, onProgress) {
-  const lines = text.split(/\r?\n/);
-  const out = [];
-  for (let i = 0; i < lines.length; i++) {
-    const ln = lines[i];
-    const t = ln.trim();
-    if (!t || /^WEBVTT/i.test(t) || /-->/.test(t) || /^(NOTE|STYLE|REGION)/.test(t) || /^\d{2}:\d{2}/.test(t)) {
-      out.push(ln);
-    } else {
-      out.push(await seg(ln));
-    }
-    if (i % 100 === 99 && onProgress) onProgress({ done: i + 1, total: lines.length, unit: '行', headPreview: out.slice(0, 12).join('\n') });
-  }
-  return out.join('\n');
-}
+// ---- binary file pipeline (docx / xlsx / pptx / epub) -------------------------
 
-async function convertLrc(text, seg, onProgress) {
-  const lines = text.split(/\r?\n/);
-  const out = [];
-  for (let i = 0; i < lines.length; i++) {
-    const ln = lines[i];
-    const m = ln.match(/^((?:\[[^\]]+\])+)(.*)$/);
-    if (!m) out.push(await seg(ln));
-    else out.push(m[1] + (await seg(m[2])));
-    if (i % 100 === 99 && onProgress) onProgress({ done: i + 1, total: lines.length, unit: '行', headPreview: out.slice(0, 12).join('\n') });
-  }
-  return out.join('\n');
-}
-
-async function convertAss(text, seg, onProgress) {
-  const allLines = text.split(/\r?\n/);
-  const out = [];
-  for (let li = 0; li < allLines.length; li++) {
-    const ln = allLines[li];
-    if (li % 100 === 99 && onProgress) onProgress({ done: li + 1, total: allLines.length, unit: '行', headPreview: out.slice(0, 12).join('\n') });
-    if (!/^Dialogue:/.test(ln)) { out.push(ln); continue; }
-    // Dialogue: Layer, Start, End, Style, Name, ML, MR, MV, Effect, Text
-    let commas = 0, idx = -1;
-    for (let i = 0; i < ln.length; i++) {
-      if (ln[i] === ',') { commas++; if (commas === 9) { idx = i; break; } }
-    }
-    if (idx < 0) { out.push(ln); continue; }
-    const head = ln.slice(0, idx + 1);
-    const textPart = ln.slice(idx + 1);
-    // keep {\...} override tags unconverted (ASCII anyway, but stay safe)
-    const parts = textPart.split(/(\{[^}]*\})/g);
-    const conv = [];
-    for (const p of parts) conv.push(/^\{[^}]*\}$/.test(p) ? p : await seg(p));
-    out.push(head + conv.join(''));
-  }
-  return out.join('\n');
-}
-
-async function convertJson(text, settings, onProgress) {
-  let obj;
+async function convertFileJob(job, emit) {
+  const buffer = job.buffer;
+  const name = job.name || 'file';
+  const format = fileFormatOf(name);
+  if (!format) throw new Error('唔支援呢個格式：' + name);
+  if (format === 'epub') await assertEpubNotDrm(buffer);
+  // Direction detection for binary files needs a text sample: extract a
+  // preview first (read-only) and detect from it.
+  let sample = '';
   try {
-    obj = JSON.parse(text);
-  } catch {
-    return lineConvert(text, settings, onProgress);
-  }
-  // Progress in converted string characters (JSON has no meaningful "lines").
-  let totalChars = 0;
-  const countWalk = (v) => {
-    if (typeof v === 'string') totalChars += v.length;
-    else if (Array.isArray(v)) v.forEach(countWalk);
-    else if (v && typeof v === 'object') Object.values(v).forEach(countWalk);
+    const prev = await extractPreview(buffer, name);
+    sample = prev.headText || '';
+  } catch { /* detection falls back to the explicit direction/config */ }
+  const target = await warmEngine(job, emit, sample);
+  if (!target) return { kind: 'file', buffer, changed: false, target: null };
+  const { opts } = resolveSettings(job, sample);
+  const out = await convertFile(new Uint8Array(buffer), name, target, opts);
+  const outBytes = out instanceof Uint8Array ? out : new TextEncoder().encode(String(out));
+  const changed = outBytes.byteLength !== buffer.byteLength || !bytesEqual(outBytes, new Uint8Array(buffer));
+  return {
+    kind: 'file',
+    buffer: outBytes.buffer.slice(outBytes.byteOffset, outBytes.byteOffset + outBytes.byteLength),
+    changed,
+    target
   };
-  countWalk(obj);
-  let doneChars = 0;
-  const walk = async (v) => {
-    if (typeof v === 'string') {
-      const r = await lineConvert(v, settings, null);
-      doneChars += v.length;
-      if (onProgress) onProgress({ done: doneChars, total: Math.max(totalChars, 1), unit: '字', headPreview: '' });
-      return r.text;
-    }
-    if (Array.isArray(v)) {
-      const arr = [];
-      for (const item of v) arr.push(await walk(item));
-      return arr;
-    }
-    if (v && typeof v === 'object') {
-      const o = {};
-      for (const k of Object.keys(v)) o[k] = await walk(v[k]);
-      return o;
-    }
-    return v;
-  };
-  // Pretty-printed JSON has no source-line alignment — changedLines: null
-  // tells the UI there is no per-line diff to show for this result.
-  return { text: JSON.stringify(await walk(obj), null, 2), changedLines: null };
 }
 
-// All text converters return { text, changedLines } — changedLines is an
-// array of 0-based changed line indices, or null when not meaningful.
-async function convertTextByExt(text, ext, settings, onProgress) {
-  const seg = makeSegConvert(settings);
-  switch (ext) {
-    case '.srt':
-    case '.vtt':
-    case '.lrc':
-    case '.ass':
-    case '.ssa': {
-      const convert = { '.srt': convertSrt, '.vtt': convertVtt, '.lrc': convertLrc, '.ass': convertAss, '.ssa': convertAss }[ext];
-      const out = await convert(text, seg, onProgress);
-      return { text: out, changedLines: diffLineIndices(text, out) };
-    }
-    case '.json': return convertJson(text, settings, onProgress);
-    default: return lineConvert(text, settings, onProgress); // .txt .md .csv .tsv .text
+function bytesEqual(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+// ---- read-only preview extraction ----------------------------------------------
+// The panes show the head of a book/document before and after conversion.
+// Extraction READS text (fflate unzip + tag/run stripping); conversion
+// itself is always the lib's job. EPUB DRM is gated here too: an
+// encryption.xml means the content files are encrypted — say so plainly.
+
+async function unzip(buffer) {
+  const { unzipSync } = await import('fflate');
+  return unzipSync(new Uint8Array(buffer));
+}
+
+async function assertEpubNotDrm(buffer) {
+  const entries = await unzip(buffer);
+  if (entries['META-INF/encryption.xml']) throw new Error(DRM_ERROR);
+}
+
+const HAN_RE = /\p{Script=Han}/u;
+
+function stripMarkupToText(xml) {
+  return xml
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function runsText(xml, re) {
+  const parts = [];
+  for (const m of xml.matchAll(re)) parts.push(m[2].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'));
+  return parts.join(' ');
+}
+
+async function extractPreview(buffer, name) {
+  const format = fileFormatOf(name);
+  const entries = await unzip(buffer);
+  const dec = new TextDecoder();
+  let texts = [];
+  if (format === 'epub') {
+    if (entries['META-INF/encryption.xml']) throw new Error(DRM_ERROR);
+    const names = Object.keys(entries)
+      .filter((n) => /\.x?html?$|\.opf$|\.ncx$/i.test(n))
+      .sort();
+    // Reading order is good enough for a head preview: OPF metadata first
+    // (title), then content docs by name.
+    for (const n of names) texts.push(stripMarkupToText(dec.decode(entries[n])));
+  } else if (format === 'docx') {
+    const doc = entries['word/document.xml'];
+    if (doc) texts.push(runsText(dec.decode(doc), /(<w:t(?:\s[^>]*)?>)([\s\S]*?)(<\/w:t>)/g));
+  } else if (format === 'xlsx') {
+    const ss = entries['xl/sharedStrings.xml'];
+    if (ss) texts.push(runsText(dec.decode(ss), /(<t(?:\s[^>]*)?>)([\s\S]*?)(<\/t>)/g));
+  } else if (format === 'pptx') {
+    const slides = Object.keys(entries).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort();
+    for (const n of slides) texts.push(runsText(dec.decode(entries[n]), /(<a:t(?:\s[^>]*)?>)([\s\S]*?)(<\/a:t>)/g));
   }
+  const joined = texts.filter(Boolean).join('\n');
+  let hanCount = 0;
+  for (const ch of joined) if (HAN_RE.test(ch)) hanCount++;
+  const headLines = joined.split(/\n/).map((s) => s.trim()).filter(Boolean).join('\n').slice(0, 8000);
+  return { headText: headLines, totalChars: joined.length, hanCount, totalDocs: texts.length };
 }
 
 // ---- job processor -----------------------------------------------------------
 
 export async function processJob(job, emit = {}) {
-  const onProgress = typeof emit.progress === 'function' ? emit.progress : null;
-  const settings = { config: job.config ?? '', direction: job.direction ?? 'auto' };
-
+  const safeEmit = {
+    progress: typeof emit.progress === 'function' ? emit.progress : null,
+    stage: typeof emit.stage === 'function' ? emit.stage : null
+  };
   switch (job.kind) {
     case 'line': {
-      await warmEngine(settings, emit);
-      const seg = makeSegConvert(settings);
-      return { kind: 'line', text: await seg(job.text || '') };
+      const text = job.text || '';
+      const target = await warmEngine(job, safeEmit, text);
+      if (!target) return { kind: 'line', text };
+      const { opts } = resolveSettings(job, text);
+      const out = await convertFile(text, 'name.txt', target, opts);
+      return { kind: 'line', text: typeof out === 'string' ? out : text };
     }
-    case 'text': {
-      await warmEngine(settings, emit);
-      const r = await convertTextByExt(job.text || '', job.ext || '.txt', settings, onProgress);
-      return { kind: 'text', text: r.text, changedLines: r.changedLines };
-    }
-    case 'epub-inspect': {
-      const meta = await inspectEpub(job.buffer);
-      return { kind: 'epub-meta', ...meta };
-    }
-    case 'epub': {
-      await warmEngine(settings, emit);
-      const seg = makeSegConvert(settings);
-      const res = await convertEpub(job.buffer, {
-        convertSeg: seg,
-        onProgress: onProgress
-          ? (done, total, headPreview) => onProgress({ done, total, unit: '個文件', headPreview })
-          : null
-      });
-      const blob = await res.zip.generateAsync({ type: 'blob' });
-      return {
-        kind: 'epub',
-        blob,
-        totalDocs: res.totalDocs,
-        changedDocs: res.changedDocs,
-        docChanges: res.docChanges,
-        headPreview: res.headPreview,
-        totalChars: res.totalChars
-      };
+    case 'text':
+      return convertTextJob(job, safeEmit);
+    case 'file':
+      return convertFileJob(job, safeEmit);
+    case 'preview': {
+      const prev = await extractPreview(job.buffer, job.name || 'file');
+      return { kind: 'preview', ...prev };
     }
     default:
       throw new Error('未知嘅 job 類型：' + job.kind);

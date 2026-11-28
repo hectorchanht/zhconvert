@@ -1,32 +1,43 @@
-// ZhConvert main thread: UI, file reading, encoding detection, progress,
-// preview, alerts, downloads — and nothing else. ALL conversion runs
-// through runJob(), which talks to the Web Worker (src/worker.js) and
-// falls back to running src/convert-core.js on this thread if the Worker
-// cannot start or dies. The zh-convert dictionaries are never imported
-// here anymore (the filename one-liner goes through a 'line' job too).
+// ZhConvert main thread v2: UI, file reading, encoding detection,
+// progress, highlighted side-by-side output, history, downloads.
+// ALL conversion runs through runJob() → the Web Worker (src/worker.js),
+// which wraps src/convert-core.js — and the core converts exclusively
+// through @dawn-studio/zh-convert (string APIs + convertFile). If the
+// Worker cannot start or dies, the same core is imported here and run on
+// this thread instead. The dictionaries are never imported here.
 
 import { decodeTextBytes } from './encoding.js';
-import { encodeTextBlob, DOWNLOAD_ENCODINGS } from './download-encoding.js';
+import { encodeTextBlob, encodeTextBytes, DOWNLOAD_ENCODINGS } from './download-encoding.js';
 import { uniqueZipName } from './batch-utils.js';
 
 const $ = (id) => document.getElementById(id);
-const input = $('input'), output = $('output');
+const input = $('input'), outView = $('outView');
 const inCount = $('inCount'), outCount = $('outCount');
-const libStatus = $('libStatus'), filenameEl = $('filename'), encodingEl = $('encoding');
+const libStatus = $('libStatus');
 const configSel = $('config');
 const encodingSel = $('encodingSel');
+const protectInput = $('protectInput');
 const batchEl = $('batch'), batchListEl = $('batchList'), batchSummaryEl = $('batchSummary');
 const downloadZipBtn = $('downloadZip');
 const progressEl = $('progress'), progressText = $('progressText'), progressPct = $('progressPct');
 const progressFill = $('progressFill'), spinnerEl = $('spinner');
 const outStats = $('outStats');
+const bannerEl = $('banner'), bannerText = $('bannerText');
+const detectChip = $('detectChip');
+const fileCard = $('fileCard'), fcName = $('fcName'), fcMeta = $('fcMeta'), fcStatus = $('fcStatus');
+const fcDownload = $('fcDownload');
+const historyBox = $('historyBox'), historyList = $('historyList');
 
-// ---- remembered settings ----------------------------------------------------
-// localStorage: zhconvert:config / zhconvert:direction. Restored at boot
-// WITHOUT loading any dictionary (lazy principle unchanged); every change
-// is saved immediately. All access is try/catch — private mode must not
-// kill the app.
-const SETTINGS_KEYS = { config: 'zhconvert:config', direction: 'zhconvert:direction', encoding: 'zhconvert:encoding', theme: 'zhconvert:theme' };
+// ---- remembered settings ------------------------------------------------------
+// localStorage: zhconvert:config / direction / encoding / protect / theme.
+// Restored at boot WITHOUT loading any dictionary (lazy principle); every
+// change is saved immediately. All access is try/catch — private mode
+// must not kill the app.
+const SETTINGS_KEYS = {
+  config: 'zhconvert:config', direction: 'zhconvert:direction',
+  encoding: 'zhconvert:encoding', protect: 'zhconvert:protect', theme: 'zhconvert:theme'
+};
+const HISTORY_KEY = 'zhconvert:history';
 function loadSetting(key) {
   try { return window.localStorage.getItem(key); } catch { return null; }
 }
@@ -34,11 +45,7 @@ function saveSetting(key, value) {
   try { window.localStorage.setItem(key, value); } catch { /* private mode */ }
 }
 
-// ---- theme (dark / light / system; first visit defaults to dark) ------------
-// data-theme on <html> is the single theme mechanism; the inline script in
-// index.html already applied the saved preference (or the dark default)
-// before first paint. Here we only sync state and wire the header toggle,
-// which cycles dark → light → system and persists every change.
+// ---- theme (dark / light / system; first visit defaults to dark) --------------
 const THEME_ORDER = ['dark', 'light', 'system'];
 const THEME_LABELS = { dark: '深色', light: '淺色', system: '跟系統' };
 let theme = loadSetting(SETTINGS_KEYS.theme);
@@ -60,15 +67,12 @@ if (themeBtn) {
 }
 paintTheme();
 
+// ---- conversion settings -------------------------------------------------------
 let direction = 'auto';
 {
   const saved = loadSetting(SETTINGS_KEYS.direction);
   if (saved === 'auto' || saved === 's2t' || saved === 't2s') direction = saved;
 }
-
-// The OpenCC config chosen in the picker ('' = follow the direction
-// segment control with the default tongwen engine). Restored from
-// localStorage when it is still one of the offered values.
 let openccConfig = '';
 if (configSel) {
   const saved = loadSetting(SETTINGS_KEYS.config);
@@ -77,25 +81,6 @@ if (configSel) {
   }
   openccConfig = configSel.value;
 }
-
-document.querySelectorAll('.seg button').forEach((b) => {
-  b.classList.toggle('on', b.dataset.dir === direction);
-  b.addEventListener('click', () => {
-    document.querySelectorAll('.seg button').forEach((x) => x.classList.remove('on'));
-    b.classList.add('on');
-    direction = b.dataset.dir;
-    saveSetting(SETTINGS_KEYS.direction, direction);
-  });
-});
-if (configSel) {
-  configSel.addEventListener('change', () => {
-    openccConfig = configSel.value; // no warming here — lazy means lazy
-    saveSetting(SETTINGS_KEYS.config, openccConfig);
-  });
-}
-
-// Download encoding (text downloads only; EPUB is always UTF-8). Also
-// remembered across visits, same lazy/try-catch pattern.
 let downloadEncoding = 'utf8';
 if (encodingSel) {
   const savedEnc = loadSetting(SETTINGS_KEYS.encoding);
@@ -104,13 +89,28 @@ if (encodingSel) {
     encodingSel.value = savedEnc;
   }
   downloadEncoding = encodingSel.value;
-  encodingSel.addEventListener('change', () => {
-    downloadEncoding = encodingSel.value;
-    saveSetting(SETTINGS_KEYS.encoding, downloadEncoding);
-  });
+}
+let protectedWords = [];
+if (protectInput) {
+  const savedP = loadSetting(SETTINGS_KEYS.protect) || '';
+  protectInput.value = savedP;
+  protectedWords = parseProtected(savedP);
+}
+function parseProtected(s) {
+  return (s || '').split(/[,，、]/).map((w) => w.trim()).filter(Boolean).slice(0, 50);
+}
+function settings() {
+  return { config: openccConfig, direction, protectedWords };
+}
+function dirLabel(target) {
+  return target === 'zh-Hant' ? '簡 → 繁' : target === 'zh-Hans' ? '繁 → 簡' : '';
+}
+function settingsLabel(target) {
+  const base = openccConfig ? openccConfig : (direction === 'auto' ? `自動（${dirLabel(target) || '—'}）` : dirLabel(direction === 's2t' ? 'zh-Hant' : 'zh-Hans'));
+  return base;
 }
 
-// ---- worker RPC ---------------------------------------------------------------
+// ---- worker RPC -----------------------------------------------------------------
 // Jobs are defined in convert-core.js (processJob). The worker wraps it;
 // if anything about the worker fails, the same core is imported here and
 // run on the main thread instead — the site never hard-dies.
@@ -215,17 +215,25 @@ function stageHandler({ quiet = false } = {}) {
   };
 }
 
-// ---- progress / busy state ----------------------------------------------------
+// ---- banner (in-page toast — never a native dialog) ------------------------------
+let bannerTimer = null;
+function showBanner(text, { sticky = false } = {}) {
+  bannerText.textContent = text;
+  bannerEl.hidden = false;
+  if (bannerTimer) clearTimeout(bannerTimer);
+  if (!sticky) bannerTimer = setTimeout(() => { bannerEl.hidden = true; }, 9000);
+}
+$('bannerClose').addEventListener('click', () => { bannerEl.hidden = true; });
+
+// ---- progress / busy state ---------------------------------------------------------
 let busy = false;
 const tick = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 
 function setProgress(label, pct) {
   progressEl.hidden = false;
   progressEl.classList.remove('done');
-  progressEl.classList.remove('alertbox');
   spinnerEl.classList.remove('done');
   spinnerEl.classList.remove('error');
-  spinnerEl.classList.remove('alert');
   progressText.textContent = label;
   const bar = progressFill.parentElement;
   if (pct == null) { // indeterminate stage (reading / decoding / loading dicts)
@@ -243,9 +251,7 @@ function setProgress(label, pct) {
 function setDone(label) {
   progressEl.hidden = false;
   progressEl.classList.add('done');
-  progressEl.classList.remove('alertbox');
   spinnerEl.classList.remove('error');
-  spinnerEl.classList.remove('alert');
   spinnerEl.classList.add('done');
   progressText.textContent = label;
   progressFill.parentElement.classList.remove('indet');
@@ -256,49 +262,27 @@ function setDone(label) {
 function setProgressError(label) {
   progressEl.hidden = false;
   progressEl.classList.remove('done');
-  progressEl.classList.remove('alertbox');
   spinnerEl.classList.remove('done');
-  spinnerEl.classList.remove('alert');
   spinnerEl.classList.add('error');
   progressText.textContent = label;
   progressFill.parentElement.classList.remove('indet');
 }
 
-// In-page ⚠ banner in the progress card (no native dialog) — used by
-// batch mode, where per-file native alerts would be a mess.
-function showInfoBanner(bannerText) {
-  progressEl.hidden = false;
-  progressEl.classList.remove('done');
-  progressEl.classList.add('alertbox');
-  spinnerEl.classList.remove('done');
-  spinnerEl.classList.remove('error');
-  spinnerEl.classList.add('alert');
-  progressText.textContent = bannerText;
-  progressFill.parentElement.classList.remove('indet');
-  progressFill.style.width = '0%';
-  progressPct.textContent = '';
-}
+function hideProgress() { progressEl.hidden = true; }
 
-// Empty / nothing-to-do: STOP processing and make sure the user notices —
-// a persistent in-page banner AND a native alert dialog.
-function alertNothingToDo(bannerText, dialogText) {
-  showInfoBanner(bannerText);
-  alert(dialogText);
-}
-
-const HAS_HAN = /\p{Script=Han}/u;
-
-// ---- text / result state ------------------------------------------------------
-// Full text lives in MEMORY, never in the panes (million-char textareas
-// were the lag). resultPayload is what 下載/複製 use:
-//   { kind:'text', text, chars } | { kind:'epub', blob, chars, docs }
+// ---- state ---------------------------------------------------------------------------
+// resultPayload is what 下載/複製 use:
+//   { kind:'text', text, chars, ms, changedLines, target }
+//   { kind:'file', bytes, outName, chars, target }
 let sourceText = '';
 let resultPayload = null;
 let fileMode = false;
 let currentExt = '.txt';
-let epubFile = null; // { buffer, name } — retained so config changes can re-convert
-let epubMeta = null;
+let singleFile = null; // { file, ext, binary, buffer, text }
+let viewMode = 'hi'; // 'hi' | 'plain'
 
+const HAS_HAN = /\p{Script=Han}/u;
+const BINARY_EXTS = ['.docx', '.xlsx', '.pptx', '.epub'];
 const firstDozen = (t) => {
   const head = t.split('\n').slice(0, 12).join('\n');
   return head.length > 4000 ? head.slice(0, 4000) + '\n…' : head;
@@ -306,15 +290,16 @@ const firstDozen = (t) => {
 
 function refreshActions() {
   const copyBtn = $('copy');
-  const isEpub = resultPayload && resultPayload.kind === 'epub';
-  copyBtn.disabled = busy || !!isEpub;
-  copyBtn.title = isEpub ? 'EPUB 冇全文複製，請用下載' : '';
+  const isFile = resultPayload && resultPayload.kind === 'file';
+  copyBtn.disabled = busy || !!isFile || !resultPayload;
+  copyBtn.title = isFile ? '文件結果請用下載' : '';
   $('download').disabled = busy || !resultPayload;
+  fcDownload.disabled = busy || !isFile;
 }
 
 function setBusy(on) {
   busy = on;
-  for (const id of ['convert', 'clear']) {
+  for (const id of ['convert', 'clear', 'swap']) {
     const b = $(id);
     if (b) b.disabled = on;
   }
@@ -326,47 +311,124 @@ function setBusy(on) {
 }
 
 function sourceChars() {
-  if (fileMode && epubFile) return epubMeta ? epubMeta.totalChars : 0;
-  return fileMode ? sourceText.length : input.value.length;
+  if (fileMode && singleFile) {
+    if (singleFile.binary) return singleFile.preview ? singleFile.preview.totalChars : 0;
+    return sourceText.length;
+  }
+  return input.value.length;
 }
 
 function updateCounts() {
   inCount.textContent = `${sourceChars()} 字`;
-  outCount.textContent = `${resultPayload ? resultPayload.chars : output.value.length} 字`;
+  outCount.textContent = `${resultPayload ? resultPayload.chars : 0} 字`;
 }
-input.addEventListener('input', () => {
-  // The user typing/pasting takes over from any uploaded file.
-  fileMode = false;
-  epubFile = null;
-  epubMeta = null;
-  sourceText = input.value;
-  resultPayload = null;
-  hideDiff();
-  refreshActions();
-  updateCounts();
+
+// ---- output rendering: side-by-side truth, changed chars highlighted -----------------
+const escHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+function commonAffix(a, b) {
+  let pre = 0;
+  const maxPre = Math.min(a.length, b.length);
+  while (pre < maxPre && a[pre] === b[pre]) pre++;
+  let suf = 0;
+  const maxSuf = Math.min(a.length, b.length) - pre;
+  while (suf < maxSuf && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+  return { pre, suf };
+}
+
+/** Changed-char count between two aligned texts (line-wise affix diff). */
+function countChangedChars(src, out) {
+  const a = src.split('\n'), b = out.split('\n');
+  if (a.length !== b.length) return Math.abs(src.length - out.length);
+  let n = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === b[i]) continue;
+    const { pre, suf } = commonAffix(a[i], b[i]);
+    n += Math.max(b[i].length - pre - suf, 0);
+  }
+  return n;
+}
+
+const RENDER_MAX_LINES = 1500;
+const RENDER_MAX_CHARS = 120000;
+
+function renderOutput() {
+  detectChip.hidden = !(resultPayload && resultPayload.target);
+  if (resultPayload && resultPayload.target) {
+    detectChip.textContent = direction === 'auto' && !openccConfig
+      ? `偵測：${resultPayload.target === 'zh-Hant' ? '簡體 → 繁體' : '繁體 → 簡體'}`
+      : `結果：${resultPayload.target === 'zh-Hant' ? '繁體' : '簡體'}`;
+  }
+  if (!resultPayload) {
+    outView.innerHTML = '<span class="outplaceholder">轉換結果會出喺呢度 — 變動咗嘅字會高亮顯示，方便校對。</span>';
+    return;
+  }
+  if (resultPayload.kind === 'file') {
+    // File results: show the converted file's extracted head text (plain —
+    // the full result is the downloadable file itself).
+    const head = resultPayload.previewText || '';
+    outView.innerHTML = head
+      ? '<div class="filenote">📄 文件轉換完成 — 以下係轉換後嘅內容預覽（頭段）：</div>' + escHtml(head).replace(/\n/g, '<br />')
+      : '<span class="outplaceholder">文件轉換完成 — 㩒「下載」攞結果。</span>';
+    return;
+  }
+  const out = resultPayload.text;
+  const srcLines = sourceText.split('\n');
+  const outLines = out.split('\n');
+  const aligned = srcLines.length === outLines.length;
+  const parts = [];
+  let rendered = 0;
+  let truncated = false;
+  const n = Math.min(outLines.length, RENDER_MAX_LINES);
+  for (let i = 0; i < n; i++) {
+    const o = outLines[i];
+    if (rendered + o.length > RENDER_MAX_CHARS) { truncated = true; break; }
+    rendered += o.length + 1;
+    if (viewMode === 'plain' || !aligned || srcLines[i] === o) {
+      parts.push(escHtml(o));
+    } else {
+      const s = srcLines[i];
+      const { pre, suf } = commonAffix(s, o);
+      const mid = o.slice(pre, o.length - suf);
+      parts.push(
+        escHtml(o.slice(0, pre)) +
+        (mid ? '<mark>' + escHtml(mid) + '</mark>' : '') +
+        escHtml(o.slice(o.length - suf))
+      );
+    }
+  }
+  if (outLines.length > n) truncated = true;
+  let html = parts.join('<br />');
+  if (truncated) {
+    html += '<div class="filenote">…預覽到呢度（結果太長）— 複製／下載先係全文。</div>';
+  }
+  outView.innerHTML = html || '<span class="outplaceholder">（空結果）</span>';
+}
+
+$('viewHi').addEventListener('click', () => {
+  viewMode = 'hi';
+  $('viewHi').classList.add('on'); $('viewPlain').classList.remove('on');
+  renderOutput();
+});
+$('viewPlain').addEventListener('click', () => {
+  viewMode = 'plain';
+  $('viewPlain').classList.add('on'); $('viewHi').classList.remove('on');
+  renderOutput();
 });
 
-// LAZY dictionaries: nothing loads at boot, nothing loads when settings
-// change — only the chosen engine, at conversion time, inside the core.
-libStatus.textContent = '字庫懶載入 · 轉換嗰陣先載入要用嗰個';
-
-// ---- result stats ---------------------------------------------------------------
-function setOutStats(src, out) {
-  const srcLines = src.split('\n');
-  const outLines = out.split('\n');
-  const n = Math.min(srcLines.length, outLines.length);
-  let changed = 0;
-  for (let i = 0; i < n; i++) if (srcLines[i] !== outLines[i]) changed++;
-  outStats.textContent = `共 ${outLines.length} 行 · ${changed} 行有變動 · ${src.length} 字 → ${out.length} 字 · 輸出框只顯示頭 12 行預覽，下載／複製係全文`;
+// ---- stats + diff list ------------------------------------------------------------------
+function setOutStats(src, out, ms) {
+  const changedChars = countChangedChars(src, out);
+  const pct = src.length ? ((changedChars / src.length) * 100).toFixed(1) : '0.0';
+  const changedLines = resultPayload && resultPayload.changedLines ? resultPayload.changedLines.length : null;
+  const secs = ms != null ? ` · ${(ms / 1000).toFixed(2)} 秒` : '';
+  outStats.textContent =
+    `${src.length} 字 → ${out.length} 字 · 變動 ${changedChars} 字（${pct}%）` +
+    (changedLines != null ? ` · ${changedLines} 行有變動` : '') + secs;
 }
 
-// ---- diff report ---------------------------------------------------------
-// A collapsed <details> under the stats line: WHICH lines (or, for EPUB,
-// which documents) changed. The core reports changed line indices with
-// the conversion result, so this costs almost nothing even at 50k lines;
-// the DOM list is rendered LAZILY on first expand and capped at 200 rows.
 const diffBox = $('diffBox'), diffSummary = $('diffSummary'), diffList = $('diffList');
-let lastDiff = null; // { kind:'text', changedLines } | { kind:'epub', docChanges }
+let lastDiff = null;
 let lastDiffRendered = false;
 
 function hideDiff() {
@@ -378,8 +440,6 @@ function hideDiff() {
 function setTextDiff(changedLines, src, out) {
   let idx = changedLines;
   if (idx == null) {
-    // No per-line info from the core (e.g. pretty-printed JSON): fall back
-    // to an aligned comparison when the line counts happen to match.
     const a = src.split('\n'), b = out.split('\n');
     if (a.length === b.length) {
       idx = [];
@@ -387,20 +447,9 @@ function setTextDiff(changedLines, src, out) {
     }
   }
   if (!idx || idx.length === 0 || !diffBox) { hideDiff(); return; }
-  lastDiff = { kind: 'text', changedLines: idx };
+  lastDiff = { changedLines: idx };
   lastDiffRendered = false;
   diffSummary.textContent = `變動明細（${idx.length} 行）`;
-  diffList.innerHTML = '';
-  diffBox.hidden = false;
-  diffBox.open = false;
-}
-
-function setEpubDiff(docChanges) {
-  if (!docChanges || !docChanges.length || !diffBox) { hideDiff(); return; }
-  const changed = docChanges.filter((d) => d.changed).length;
-  lastDiff = { kind: 'epub', docChanges };
-  lastDiffRendered = false;
-  diffSummary.textContent = `變動明細（${changed} / ${docChanges.length} 個文件有變動）`;
   diffList.innerHTML = '';
   diffBox.hidden = false;
   diffBox.open = false;
@@ -412,319 +461,244 @@ function renderDiff() {
   if (!lastDiff || lastDiffRendered) return;
   lastDiffRendered = true;
   const frag = document.createDocumentFragment();
-  if (lastDiff.kind === 'text') {
-    // Lines are sliced from the in-memory full texts at render time —
-    // nothing per-line is materialised before the user expands the box.
-    const srcLines = sourceText.split('\n');
-    const outLines = resultPayload && resultPayload.kind === 'text' ? resultPayload.text.split('\n') : [];
-    const MAX = 200;
-    for (const i of lastDiff.changedLines.slice(0, MAX)) {
-      const row = document.createElement('div');
-      row.className = 'diffrow';
-      const ln = document.createElement('span'); ln.className = 'ln'; ln.textContent = `#${i + 1} `;
-      const oldS = document.createElement('span'); oldS.className = 'old'; oldS.textContent = truncLine(srcLines[i] ?? '');
-      const newS = document.createElement('span'); newS.className = 'new'; newS.textContent = truncLine(outLines[i] ?? '');
-      row.append(ln, oldS, document.createTextNode(' → '), newS);
-      frag.append(row);
-    }
-    if (lastDiff.changedLines.length > MAX) {
-      const more = document.createElement('div');
-      more.className = 'diffmore';
-      more.textContent = `…仲有 ${lastDiff.changedLines.length - MAX} 行變動未顯示`;
-      frag.append(more);
-    }
-  } else {
-    for (const d of lastDiff.docChanges) {
-      const row = document.createElement('div');
-      row.className = 'diffrow';
-      row.textContent = `📄 ${d.name} — ${d.changed ? '有變動' : '冇變動'}`;
-      frag.append(row);
-    }
+  const srcLines = sourceText.split('\n');
+  const outLines = resultPayload && resultPayload.kind === 'text' ? resultPayload.text.split('\n') : [];
+  const MAX = 200;
+  for (const i of lastDiff.changedLines.slice(0, MAX)) {
+    const row = document.createElement('div');
+    row.className = 'diffrow';
+    const ln = document.createElement('span'); ln.className = 'ln'; ln.textContent = `#${i + 1} `;
+    const oldS = document.createElement('span'); oldS.className = 'old'; oldS.textContent = truncLine(srcLines[i] ?? '');
+    const newS = document.createElement('span'); newS.className = 'new'; newS.textContent = truncLine(outLines[i] ?? '');
+    row.append(ln, oldS, document.createTextNode(' → '), newS);
+    frag.append(row);
+  }
+  if (lastDiff.changedLines.length > MAX) {
+    const more = document.createElement('div');
+    more.className = 'diffmore';
+    more.textContent = `…仲有 ${lastDiff.changedLines.length - MAX} 行變動未顯示`;
+    frag.append(more);
   }
   diffList.append(frag);
 }
 if (diffBox) diffBox.addEventListener('toggle', () => { if (diffBox.open) renderDiff(); });
 
-// ---- conversion flows -------------------------------------------------------------
+// ---- history (local only) -----------------------------------------------------------------
+let history = [];
+try {
+  const raw = loadSetting(HISTORY_KEY);
+  if (raw) history = JSON.parse(raw) || [];
+} catch { history = []; }
+
+function saveHistory() {
+  try { window.localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(0, 20))); } catch { /* full/private */ }
+}
+
+function pushHistory(entry) {
+  history.unshift({ ts: Date.now(), ...entry });
+  history = history.slice(0, 20);
+  saveHistory();
+  renderHistory();
+}
+
+function fmtTime(ts) {
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function renderHistory() {
+  historyBox.hidden = history.length === 0;
+  historyList.innerHTML = '';
+  for (const h of history) {
+    const li = document.createElement('li');
+    const main = document.createElement('span');
+    main.className = 'hmain';
+    main.textContent = h.type === 'file'
+      ? `📄 ${h.name} · ${h.label} · ${h.chars} 字`
+      : `${h.label} · ${h.chars} 字 — ${h.snippet || ''}`;
+    const time = document.createElement('span');
+    time.className = 'htime';
+    time.textContent = fmtTime(h.ts);
+    li.append(main, time);
+    if (h.type === 'text' && h.inText != null) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = '還原';
+      b.addEventListener('click', () => restoreHistory(h));
+      li.append(b);
+    }
+    historyList.append(li);
+  }
+}
+
+function restoreHistory(h) {
+  exitFileModes();
+  input.value = h.inText;
+  sourceText = h.inText;
+  resultPayload = null;
+  hideDiff();
+  outStats.textContent = '';
+  refreshActions();
+  updateCounts();
+  scheduleAutoConvert(0);
+}
+
+$('historyClear').addEventListener('click', () => {
+  history = [];
+  saveHistory();
+  renderHistory();
+});
+
+// ---- conversion flows -----------------------------------------------------------------------
+let runSeq = 0; // stale-result discard for overlapping (auto) conversions
 
 function progressHandler(prefix) {
-  return ({ done, total, unit, headPreview }) => {
-    if (headPreview && output.value !== headPreview) output.value = headPreview;
+  return ({ done, total, unit }) => {
     setProgress(`${prefix} ${done} / ${total} ${unit}`, total ? (done / total) * 100 : null);
   };
 }
 
-async function doConvert() {
-  if (busy) return;
-  if (fileMode && epubFile) return convertEpubCurrent();
-  hideDiff();
-  if (!fileMode) sourceText = input.value; // paste mode: the pane is the source
+async function convertTextNow({ fromFile = false } = {}) {
   const src = sourceText;
-  if (!src.trim()) {
-    output.value = ''; resultPayload = null; refreshActions(); updateCounts();
-    alertNothingToDo('⚠ 冇內容：輸入係空嘅，冇嘢可以轉換，已停止處理。', '冇內容可以轉換（輸入係空嘅），已停止處理。');
-    return;
-  }
-  if (!HAS_HAN.test(src)) {
-    alertNothingToDo('⚠ 冇嘢要做：內容入面冇中文字，唔需要轉換，已停止處理。', '內容入面冇中文字，冇嘢需要轉換，已停止處理。');
-    return;
-  }
-  setBusy(true);
-  try {
-    output.value = '';
+  const seq = ++runSeq;
+  if (!src.trim() || !HAS_HAN.test(src)) {
     resultPayload = null;
-    outStats.textContent = '';
+    renderOutput();
     refreshActions();
     updateCounts();
-    setProgress('準備轉換…', null);
-    await tick(); // paint the spinner BEFORE the heavy work starts
+    outStats.textContent = !src.trim() ? '' : '內容入面冇中文字，唔需要轉換。';
+    if (fromFile) showBanner('⚠ 冇嘢要做：內容入面冇中文字，唔需要轉換。');
+    return;
+  }
+  try {
     const res = await runJob(
-      { kind: 'text', text: src, ext: currentExt, config: openccConfig, direction },
+      { kind: 'text', text: src, ext: currentExt, ...settings() },
       { onProgress: progressHandler('轉換中…'), onStage: stageHandler() }
     );
+    if (seq !== runSeq) return; // a newer conversion superseded this one
     const out = res.text;
     if (out === src) {
-      // Nothing to do: the content is ALREADY in the target script.
-      output.value = '';
       resultPayload = null;
+      renderOutput();
       refreshActions();
       updateCounts();
-      alertNothingToDo('⚠ 冇嘢要做：內容已經係目標文字（轉換前後完全一樣），已停止處理。', '冇嘢需要轉換：內容已經係目標文字，已停止處理。');
+      outStats.textContent = '內容已經係目標文字 — 轉換前後完全一樣，冇變動。';
+      hideDiff();
+      if (fromFile) showBanner('⚠ 冇嘢要做：內容已經係目標文字（轉換前後完全一樣）。');
       return;
     }
-    resultPayload = { kind: 'text', text: out, chars: out.length };
-    output.value = firstDozen(out);
-    updateCounts();
-    setOutStats(src, out);
+    resultPayload = { kind: 'text', text: out, chars: out.length, ms: res.ms, changedLines: res.changedLines, target: res.target };
+    renderOutput();
+    setOutStats(src, out, res.ms);
     setTextDiff(res.changedLines, src, out);
-    setDone(`轉換完成 ✓ 輸出框顯示頭 12 行預覽，一 click「下載」攞全文（檔名都會轉埋）`);
-  } catch (e) {
-    setProgressError('轉換出錯：' + (e && e.message ? e.message : e));
-  } finally {
-    setBusy(false);
-  }
-}
-
-async function convertEpubCurrent() {
-  if (!epubFile) return;
-  hideDiff();
-  setBusy(true);
-  try {
-    output.value = '';
-    resultPayload = null;
-    outStats.textContent = '';
     refreshActions();
     updateCounts();
-    setProgress('準備轉換 EPUB…', null);
-    await tick();
-    const res = await runJob(
-      { kind: 'epub', buffer: epubFile.buffer.slice(0), config: openccConfig, direction },
-      { onProgress: progressHandler('轉換緊 EPUB…'), onStage: stageHandler() },
-      true
-    );
-    if (res.changedDocs === 0) {
-      // Nothing to do: every document came back identical.
-      output.value = '';
-      resultPayload = null;
-      refreshActions();
-      updateCounts();
-      alertNothingToDo('⚠ 冇嘢要做：呢本 EPUB 已經係目標文字（轉換前後完全一樣），已停止處理。', '冇嘢需要轉換：呢本 EPUB 已經係目標文字，已停止處理。');
-      return;
-    }
-    resultPayload = { kind: 'epub', blob: res.blob, chars: res.totalChars, docs: res.totalDocs };
-    output.value = firstDozen(res.headPreview || '');
-    updateCounts();
-    outStats.textContent = `EPUB · 共 ${res.totalDocs} 個文件 · ${res.changedDocs} 個有變動 · 全文約 ${res.totalChars} 字 · 輸出框只顯示頭 12 行預覽，下載攞返成書`;
-    setEpubDiff(res.docChanges);
-    setDone(`轉換完成 ✓ 輸出框顯示頭 12 行預覽，一 click「下載」攞返成書（檔名都會轉埋）`);
+    pushHistory({
+      type: 'text',
+      label: settingsLabel(res.target),
+      chars: out.length,
+      snippet: src.replace(/\s+/g, ' ').slice(0, 40),
+      inText: src.slice(0, 20000),
+      outText: out.slice(0, 20000)
+    });
   } catch (e) {
-    setProgressError('EPUB 轉換出錯：' + (e && e.message ? e.message : e));
-  } finally {
-    setBusy(false);
+    if (seq !== runSeq) return;
+    setProgressError('轉換出錯：' + (e && e.message ? e.message : e));
   }
 }
-$('convert').addEventListener('click', doConvert);
-$('clear').addEventListener('click', () => {
-  input.value = ''; output.value = ''; filenameEl.textContent = ''; encodingEl.textContent = ''; outStats.textContent = ''; currentExt = '.txt';
-  sourceText = ''; resultPayload = null; fileMode = false; epubFile = null; epubMeta = null;
-  hideDiff();
-  // Batch list goes too — 清空 means a clean slate.
-  batchItems = [];
-  if (batchEl) batchEl.hidden = true;
-  if (batchListEl) batchListEl.innerHTML = '';
-  if (batchSummaryEl) batchSummaryEl.textContent = '';
-  refreshActions();
-  updateCounts();
-  progressEl.hidden = true;
-});
 
-async function copyAll(btn) {
-  if (!resultPayload || resultPayload.kind !== 'text') return; // EPUB has no full-text copy
-  await navigator.clipboard.writeText(resultPayload.text);
-  const old = btn.textContent;
-  btn.textContent = '已複製全文 ✓';
-  setTimeout(() => (btn.textContent = old), 1200);
+async function doConvert() {
+  if (busy) return;
+  if (fileMode && singleFile && singleFile.binary) return convertBinaryCurrent();
+  if (!fileMode) sourceText = input.value;
+  hideProgress();
+  await convertTextNow({ fromFile: fileMode });
+  if (resultPayload) setDone('轉換完成 ✓');
 }
 
-async function downloadAll() {
-  if (!resultPayload) return;
-  // The FILENAME is converted too (same config/direction as the content),
-  // via a one-line job — the main thread never loads a dictionary itself.
-  const rawBase = (filenameEl.textContent || 'zhconvert').replace(/^📄\s*/, '').replace(/\.[a-z0-9]+$/i, '');
+// Converted output filename (the FILENAME is converted too, via a
+// one-line job — the main thread never loads a dictionary itself).
+async function convertedFileName(rawName, ext) {
+  const rawBase = rawName.replace(/\.[a-z0-9]+$/i, '');
   let base = rawBase;
   try {
     const r = await runJob(
-      { kind: 'line', text: rawBase, config: openccConfig, direction },
+      { kind: 'line', text: rawBase, ...settings() },
       { onStage: stageHandler({ quiet: true }) }
     );
     if (r && r.text) base = r.text;
   } catch { /* keep the original name */ }
   base = (base || rawBase).replace(/[\\/:*?"<>|]/g, '_').trim() || 'zhconvert';
-  let blob;
-  let ext;
-  if (resultPayload.kind === 'epub') {
-    blob = resultPayload.blob;
-    ext = '.epub';
-  } else {
-    // Text downloads use the encoding picked in the 下載編碼 control:
-    // UTF-8 by default, UTF-8 BOM / GBK (GB18030) / Big5 on request.
-    // (The source encoding was decoded correctly on the way in, so no
-    // mojibake travels forward regardless of the output choice.)
-    blob = await encodeTextBlob(resultPayload.text, downloadEncoding);
-    ext = currentExt;
-  }
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = base + '-converted' + ext;
-  a.click();
-  URL.revokeObjectURL(a.href);
-}
-$('copy').addEventListener('click', (e) => copyAll(e.currentTarget));
-$('download').addEventListener('click', downloadAll);
-
-// ---- file handling ----
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
-const ACCEPT_EXTS = ['.txt', '.text', '.md', '.markdown', '.srt', '.vtt', '.lrc', '.ass', '.ssa', '.json', '.csv', '.tsv', '.epub'];
-function extOf(name) {
-  const m = name.toLowerCase().match(/(\.[a-z0-9]+)$/);
-  return m ? m[1] : '.txt';
+  return base + '-converted' + ext;
 }
 
-async function handleEpubFile(file) {
+async function convertBinaryCurrent() {
+  if (!singleFile || !singleFile.binary) return;
   hideDiff();
   setBusy(true);
-  outStats.textContent = '';
   try {
-    setProgress(`讀取檔案中… ${file.name}（${(file.size / 1024).toFixed(1)} KB）`, null);
+    resultPayload = null;
+    outStats.textContent = '';
+    refreshActions();
+    updateCounts();
+    setProgress('準備轉換…', null);
     await tick();
-    const buf = await file.arrayBuffer();
-    epubFile = { buffer: buf, name: file.name };
-    epubMeta = null;
-    fileMode = true;
-    filenameEl.textContent = '📄 ' + file.name;
-    encodingEl.textContent = 'EPUB 電子書';
-    setProgress('解包緊 EPUB… 睇下本書入面有咩', null);
-    await tick();
-    const meta = await runJob(
-      { kind: 'epub-inspect', buffer: buf.slice(0) },
-      {},
+    const res = await runJob(
+      { kind: 'file', buffer: singleFile.buffer.slice(0), name: singleFile.file.name, ...settings() },
+      { onStage: stageHandler() },
       true
     );
-    epubMeta = meta;
-    if (!meta.totalChars || !meta.headText.trim()) {
-      // Empty book: alert + STOP.
-      input.value = ''; output.value = ''; resultPayload = null; refreshActions(); updateCounts();
-      setBusy(false);
-      alertNothingToDo(`⚠ 呢本 EPUB 冇文字內容：「${file.name}」係一本空書，冇嘢可以轉換，已停止處理。`, `EPUB「${file.name}」冇文字內容，冇嘢可以轉換，已停止處理。`);
+    if (!res.changed) {
+      fcStatus.textContent = '已經係目標文字，冇變動';
+      showBanner(`⚠ 冇嘢要做：「${singleFile.file.name}」已經係目標文字（轉換前後完全一樣）。`);
+      setDone('冇變動 — 已經係目標文字');
       return;
     }
-    // Show the book's first lines immediately (the upload landed).
-    input.value = firstDozen(meta.headText);
-    output.value = '';
-    resultPayload = null;
+    const bytes = new Uint8Array(res.buffer);
+    const outName = await convertedFileName(singleFile.file.name, singleFile.ext);
+    let previewText = '';
+    try {
+      const prev = await runJob(
+        { kind: 'preview', buffer: res.buffer.slice(0), name: singleFile.file.name },
+        {},
+        true
+      );
+      previewText = prev.headText || '';
+    } catch { /* preview is best-effort */ }
+    resultPayload = {
+      kind: 'file', bytes, outName,
+      chars: singleFile.preview ? singleFile.preview.totalChars : 0,
+      target: res.target, previewText
+    };
+    fcStatus.textContent = `轉換完成 ✓（${outName}）`;
+    renderOutput();
+    outStats.textContent = `${singleFile.file.name} → ${outName} · 㩒「下載轉換結果」攞檔案`;
     refreshActions();
     updateCounts();
-    if (!meta.hanCount) {
-      // Nothing to do in this book at all (no Chinese characters).
-      setBusy(false);
-      alertNothingToDo(`⚠ 冇嘢要做：「${file.name}」入面冇中文字，唔需要轉換，已停止處理。`, `EPUB「${file.name}」入面冇中文字，冇嘢需要轉換，已停止處理。`);
-      return;
-    }
-    setBusy(false); // convertEpubCurrent manages its own busy/progress
-    await convertEpubCurrent();
+    setDone('轉換完成 ✓');
+    pushHistory({
+      type: 'file',
+      label: settingsLabel(res.target),
+      name: singleFile.file.name,
+      chars: resultPayload.chars
+    });
   } catch (e) {
+    // REAL error, shown verbatim (e.g. the EPUB DRM message from the core).
+    setProgressError('轉換出錯：' + (e && e.message ? e.message : e));
+    fcStatus.textContent = '轉換失敗';
+  } finally {
     setBusy(false);
-    // REAL error, shown verbatim (e.g. the DRM message from epub-core).
-    setProgressError(e && e.message ? e.message : String(e));
+    refreshActions();
   }
 }
 
-async function handleFile(file) {
-  if (!file || busy) return;
-  if (file.size > MAX_FILE_BYTES) { alert('檔案太大（限 20MB）'); return; }
-  const ext = extOf(file.name);
-  if (!ACCEPT_EXTS.includes(ext)) { alert('唔支援呢個格式：' + ext); return; }
-  currentExt = ext === '.markdown' ? '.md' : ext;
-  if (ext === '.epub') return handleEpubFile(file);
-  epubFile = null;
-  epubMeta = null;
-  hideDiff();
-  setBusy(true);
-  outStats.textContent = '';
-  try {
-    setProgress(`讀取檔案中… ${file.name}（${(file.size / 1024).toFixed(1)} KB）`, null);
-    await tick();
-    const buf = await file.arrayBuffer();
-    setProgress('解碼中… 偵測緊編碼（UTF-8 / GBK / Big5）', null);
-    await tick();
-    // Decode by DETECTED encoding — file.text() would force UTF-8 and turn
-    // GBK/GB18030 (and Big5) files into � mojibake.
-    const { text, encoding } = decodeTextBytes(buf);
-    filenameEl.textContent = '📄 ' + file.name;
-    encodingEl.textContent = '偵測編碼：' + encoding;
-    if (!text.trim()) {
-      // Empty file: alert + STOP — no conversion, no preview.
-      input.value = ''; output.value = ''; sourceText = ''; resultPayload = null; fileMode = false; refreshActions(); updateCounts();
-      setBusy(false);
-      alertNothingToDo(`⚠ 檔案係空嘅：「${file.name}」冇任何文字內容，冇嘢可以轉換，已停止處理。`, `檔案「${file.name}」係空嘅，冇嘢可以轉換，已停止處理。`);
-      return;
-    }
-    if (!HAS_HAN.test(text)) {
-      // Nothing to do in this file at all (no Chinese characters).
-      sourceText = text; fileMode = true; resultPayload = null;
-      input.value = firstDozen(text); output.value = ''; refreshActions(); updateCounts();
-      setBusy(false);
-      alertNothingToDo(`⚠ 冇嘢要做：「${file.name}」入面冇中文字，唔需要轉換，已停止處理。`, `檔案「${file.name}」入面冇中文字，冇嘢需要轉換，已停止處理。`);
-      return;
-    }
-    // Keep the FULL text in memory; the input pane shows only the first
-    // dozen lines as a preview (a million-char textarea is the lag).
-    sourceText = text;
-    fileMode = true;
-    resultPayload = null;
-    input.value = firstDozen(text);
-    output.value = '';
-    refreshActions();
-    updateCounts();
-    setBusy(false); // doConvert manages its own busy/progress from here
-    await doConvert();
-  } catch (e) {
-    setBusy(false);
-    setProgressError('讀檔出錯：' + (e && e.message ? e.message : e));
-  }
-}
-// ---- batch mode ----------------------------------------------------------
-// Picking/dropping MORE than one file switches to batch mode: the files
-// are converted ONE BY ONE through the same runJob RPC (text and EPUB
-// mixed freely), each finished result is kept as a Blob — one download
-// button per row, plus a combined .zip at the end. Nothing-to-do files
-// are marked in their row (批量唔彈 native alert — row states + one
-// summary banner at the end; single-file mode keeps its alert behaviour).
-let batchItems = [];
-let batchRunning = false;
-
-function fmtSize(n) {
-  return n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + ' MB' : Math.max(0.1, n / 1024).toFixed(1) + ' KB';
+// ---- copy / download / swap / clear ---------------------------------------------------------
+async function copyAll(btn) {
+  if (!resultPayload || resultPayload.kind !== 'text') return;
+  await navigator.clipboard.writeText(resultPayload.text);
+  const old = btn.textContent;
+  btn.textContent = '已複製全文 ✓';
+  setTimeout(() => (btn.textContent = old), 1200);
 }
 
 function downloadBlob(blob, name) {
@@ -734,6 +708,280 @@ function downloadBlob(blob, name) {
   a.click();
   URL.revokeObjectURL(a.href);
 }
+
+async function downloadAll() {
+  if (!resultPayload) return;
+  if (resultPayload.kind === 'file') {
+    downloadBlob(new Blob([resultPayload.bytes]), resultPayload.outName);
+    return;
+  }
+  const rawName = fileMode && singleFile ? singleFile.file.name : 'zhconvert' + currentExt;
+  const outName = await convertedFileName(rawName, currentExt);
+  const blob = await encodeTextBlob(resultPayload.text, downloadEncoding);
+  downloadBlob(blob, outName);
+}
+
+function exitFileModes() {
+  fileMode = false;
+  singleFile = null;
+  fileCard.hidden = true;
+  currentExt = '.txt';
+}
+
+$('convert').addEventListener('click', doConvert);
+$('copy').addEventListener('click', (e) => copyAll(e.currentTarget));
+$('download').addEventListener('click', () => {
+  downloadAll().catch((e) => showBanner('下載出錯：' + (e && e.message ? e.message : e)));
+});
+fcDownload.addEventListener('click', () => {
+  if (resultPayload && resultPayload.kind === 'file') {
+    downloadBlob(new Blob([resultPayload.bytes]), resultPayload.outName);
+  }
+});
+$('fcRemove').addEventListener('click', () => {
+  exitFileModes();
+  resultPayload = null;
+  sourceText = '';
+  input.value = '';
+  hideDiff();
+  outStats.textContent = '';
+  renderOutput();
+  refreshActions();
+  updateCounts();
+  hideProgress();
+});
+$('swap').addEventListener('click', doSwap);
+function doSwap() {
+  if (!resultPayload || resultPayload.kind !== 'text') {
+    // Nothing to swap in — just flip the direction for the next run.
+    if (direction === 's2t') setDirection('t2s');
+    else if (direction === 't2s') setDirection('s2t');
+    return;
+  }
+  const out = resultPayload.text;
+  exitFileModes();
+  input.value = out;
+  sourceText = out;
+  resultPayload = null;
+  if (direction === 's2t') setDirection('t2s', { silent: true });
+  else if (direction === 't2s') setDirection('s2t', { silent: true });
+  hideDiff();
+  outStats.textContent = '';
+  renderOutput();
+  refreshActions();
+  updateCounts();
+  scheduleAutoConvert(0);
+}
+$('clear').addEventListener('click', () => {
+  exitFileModes();
+  input.value = '';
+  sourceText = '';
+  resultPayload = null;
+  hideDiff();
+  outStats.textContent = '';
+  batchItems = [];
+  if (batchEl) batchEl.hidden = true;
+  if (batchListEl) batchListEl.innerHTML = '';
+  if (batchSummaryEl) batchSummaryEl.textContent = '';
+  renderOutput();
+  refreshActions();
+  updateCounts();
+  hideProgress();
+});
+
+// ---- settings wiring ---------------------------------------------------------------------------
+function setDirection(dir, { silent = false } = {}) {
+  direction = dir;
+  saveSetting(SETTINGS_KEYS.direction, dir);
+  document.querySelectorAll('.seg button').forEach((x) => {
+    const on = x.dataset.dir === dir;
+    x.classList.toggle('on', on);
+    x.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+  if (!silent) scheduleReconvert();
+}
+document.querySelectorAll('.seg button').forEach((b) => {
+  b.classList.toggle('on', b.dataset.dir === direction);
+  b.setAttribute('aria-checked', b.dataset.dir === direction ? 'true' : 'false');
+  b.addEventListener('click', () => setDirection(b.dataset.dir));
+});
+if (configSel) {
+  configSel.addEventListener('change', () => {
+    openccConfig = configSel.value; // no warming here — lazy means lazy
+    saveSetting(SETTINGS_KEYS.config, openccConfig);
+    scheduleReconvert();
+  });
+}
+if (encodingSel) {
+  encodingSel.addEventListener('change', () => {
+    downloadEncoding = encodingSel.value;
+    saveSetting(SETTINGS_KEYS.encoding, downloadEncoding);
+  });
+}
+if (protectInput) {
+  let pTimer = null;
+  protectInput.addEventListener('input', () => {
+    saveSetting(SETTINGS_KEYS.protect, protectInput.value);
+    protectedWords = parseProtected(protectInput.value);
+    if (pTimer) clearTimeout(pTimer);
+    pTimer = setTimeout(scheduleReconvert, 600);
+  });
+}
+
+// Re-run the current content under new settings (text: the pane/file
+// source; binary: the retained file buffer).
+function scheduleReconvert() {
+  if (busy || batchRunning) return;
+  if (fileMode && singleFile && singleFile.binary) {
+    convertBinaryCurrent();
+  } else if (sourceText && HAS_HAN.test(sourceText)) {
+    scheduleAutoConvert(250);
+  }
+}
+
+// ---- text input: auto-convert ---------------------------------------------------------------------
+let autoTimer = null;
+function scheduleAutoConvert(delay = 450) {
+  if (autoTimer) clearTimeout(autoTimer);
+  autoTimer = setTimeout(() => {
+    if (busy || batchRunning) return;
+    if (fileMode && singleFile && singleFile.binary) return;
+    if (!fileMode) sourceText = input.value;
+    convertTextNow({});
+  }, delay);
+}
+input.addEventListener('input', () => {
+  // Typing/pasting takes over from any uploaded file.
+  if (fileMode) exitFileModes();
+  sourceText = input.value;
+  updateCounts();
+  scheduleAutoConvert();
+});
+
+// ---- file handling ----------------------------------------------------------------------------------
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const ACCEPT_EXTS = ['.txt', '.text', '.md', '.markdown', '.srt', '.vtt', '.lrc', '.ass', '.ssa', '.json', '.csv', '.tsv', '.html', '.htm', '.docx', '.xlsx', '.pptx', '.epub'];
+function extOf(name) {
+  const m = name.toLowerCase().match(/(\.[a-z0-9]+)$/);
+  return m ? m[1] : '.txt';
+}
+function fmtSize(n) {
+  return n >= 1024 * 1024 ? (n / 1024 / 1024).toFixed(1) + ' MB' : Math.max(0.1, n / 1024).toFixed(1) + ' KB';
+}
+
+async function handleBinaryFile(file, ext) {
+  hideDiff();
+  setBusy(true);
+  outStats.textContent = '';
+  try {
+    setProgress(`讀取檔案中… ${file.name}（${fmtSize(file.size)}）`, null);
+    await tick();
+    const buf = await file.arrayBuffer();
+    singleFile = { file, ext, binary: true, buffer: buf, preview: null };
+    fileMode = true;
+    currentExt = ext;
+    fcName.textContent = '📄 ' + file.name;
+    fcMeta.textContent = `${ext.replace('.', '').toUpperCase()} · ${fmtSize(file.size)}`;
+    fcStatus.textContent = '讀取緊內容…';
+    fileCard.hidden = false;
+    resultPayload = null;
+    renderOutput();
+    refreshActions();
+    updateCounts();
+    const meta = await runJob({ kind: 'preview', buffer: buf.slice(0), name: file.name }, {}, true);
+    singleFile.preview = meta;
+    if (!meta.totalChars || !meta.headText.trim()) {
+      fcStatus.textContent = '冇文字內容';
+      setBusy(false);
+      showBanner(`⚠ 冇嘢要做：「${file.name}」入面冇文字內容，唔需要轉換。`, { sticky: true });
+      return;
+    }
+    input.value = firstDozen(meta.headText);
+    sourceText = meta.headText;
+    updateCounts();
+    if (!meta.hanCount) {
+      fcStatus.textContent = '冇中文字，唔需要轉換';
+      setBusy(false);
+      showBanner(`⚠ 冇嘢要做：「${file.name}」入面冇中文字，唔需要轉換。`, { sticky: true });
+      return;
+    }
+    fcStatus.textContent = '轉換中…';
+    setBusy(false); // convertBinaryCurrent manages its own busy/progress
+    await convertBinaryCurrent();
+  } catch (e) {
+    setBusy(false);
+    fcStatus.textContent = '讀檔失敗';
+    // REAL error verbatim (e.g. EPUB DRM).
+    showBanner(e && e.message ? e.message : String(e), { sticky: true });
+    setProgressError(e && e.message ? e.message : String(e));
+  }
+}
+
+async function handleTextFile(file, ext) {
+  exitFileModes();
+  hideDiff();
+  setBusy(true);
+  outStats.textContent = '';
+  try {
+    setProgress(`讀取檔案中… ${file.name}（${fmtSize(file.size)}）`, null);
+    await tick();
+    const buf = await file.arrayBuffer();
+    setProgress('解碼中… 偵測緊編碼（UTF-8 / GBK / Big5）', null);
+    await tick();
+    // Decode by DETECTED encoding — file.text() would force UTF-8 and
+    // turn GBK/GB18030 (and Big5) files into � mojibake.
+    const { text, encoding } = decodeTextBytes(buf);
+    singleFile = { file, ext, binary: false, text };
+    fileMode = true;
+    currentExt = ext === '.markdown' ? '.md' : ext;
+    fcName.textContent = '📄 ' + file.name;
+    fcMeta.textContent = `${ext.replace('.', '').toUpperCase()} · ${fmtSize(file.size)} · 偵測編碼：${encoding}`;
+    fcStatus.textContent = '';
+    fileCard.hidden = false;
+    if (!text.trim()) {
+      input.value = ''; sourceText = ''; resultPayload = null;
+      renderOutput(); refreshActions(); updateCounts();
+      setBusy(false);
+      showBanner(`⚠ 檔案係空嘅：「${file.name}」冇任何文字內容，冇嘢可以轉換。`, { sticky: true });
+      return;
+    }
+    sourceText = text;
+    resultPayload = null;
+    input.value = firstDozen(text);
+    renderOutput();
+    refreshActions();
+    updateCounts();
+    setBusy(false); // convertTextNow manages itself from here
+    hideProgress();
+    await convertTextNow({ fromFile: true });
+    if (resultPayload) {
+      fcStatus.textContent = '轉換完成 ✓';
+      setDone('轉換完成 ✓');
+    }
+  } catch (e) {
+    setBusy(false);
+    showBanner('讀檔出錯：' + (e && e.message ? e.message : e), { sticky: true });
+    setProgressError('讀檔出錯：' + (e && e.message ? e.message : e));
+  }
+}
+
+async function handleFile(file) {
+  if (!file || busy || batchRunning) return;
+  if (file.size > MAX_FILE_BYTES) { showBanner(`⚠「${file.name}」太大（上限 20MB），已跳過。`); return; }
+  const ext = extOf(file.name);
+  if (!ACCEPT_EXTS.includes(ext)) { showBanner(`⚠ 唔支援呢個格式：${ext}（${file.name}）`); return; }
+  if (BINARY_EXTS.includes(ext)) return handleBinaryFile(file, ext);
+  return handleTextFile(file, ext === '.markdown' ? '.md' : ext);
+}
+
+// ---- batch mode ---------------------------------------------------------------------------------------
+// More than one file = batch mode: files convert ONE BY ONE through the
+// same runJob RPC (text and binary mixed freely); each finished result is
+// kept as bytes — one download button per row, plus a combined .zip.
+// Nothing-to-do files are marked on their row; no banners per file, one
+// summary banner at the end.
+let batchItems = [];
+let batchRunning = false;
 
 function updateBatchZipBtn() {
   if (!downloadZipBtn) return;
@@ -764,10 +1012,11 @@ function updateBatchRow(it) {
   else if (it.status === 'working') { s.classList.add('working'); s.textContent = it.pct != null ? `轉換中… ${it.pct}%` : '轉換中…'; }
   else if (it.status === 'done') {
     s.classList.add('ok'); s.textContent = '完成 ✓';
-    if (it.blob && !it.dlBtn) {
+    if (it.bytes && !it.dlBtn) {
       const b = document.createElement('button');
+      b.type = 'button';
       b.textContent = '下載';
-      b.addEventListener('click', () => downloadBlob(it.blob, it.outName));
+      b.addEventListener('click', () => downloadBlob(new Blob([it.bytes]), it.outName));
       it.li.append(b);
       it.dlBtn = b;
     }
@@ -784,22 +1033,6 @@ function batchProgressHandler(it, prefix) {
   };
 }
 
-// Converted output filename for a batch item (same one-line job the
-// single-file download uses — the main thread loads no dictionary).
-async function convertedFileName(rawName, ext) {
-  const rawBase = rawName.replace(/\.[a-z0-9]+$/i, '');
-  let base = rawBase;
-  try {
-    const r = await runJob(
-      { kind: 'line', text: rawBase, config: openccConfig, direction },
-      { onStage: stageHandler({ quiet: true }) }
-    );
-    if (r && r.text) base = r.text;
-  } catch { /* keep the original name */ }
-  base = (base || rawBase).replace(/[\\/:*?"<>|]/g, '_').trim() || 'zhconvert';
-  return base + '-converted' + ext;
-}
-
 async function processBatchText(it, prefix) {
   const buf = await it.file.arrayBuffer();
   const { text } = decodeTextBytes(buf);
@@ -807,29 +1040,28 @@ async function processBatchText(it, prefix) {
   if (!HAS_HAN.test(text)) { it.status = 'noop'; it.message = '冇中文字'; return; }
   const ext = it.ext === '.markdown' ? '.md' : it.ext;
   const res = await runJob(
-    { kind: 'text', text, ext, config: openccConfig, direction },
+    { kind: 'text', text, ext, ...settings() },
     { onProgress: batchProgressHandler(it, prefix), onStage: stageHandler({ quiet: true }) }
   );
   if (res.text === text) { it.status = 'noop'; it.message = '已經係目標文字'; return; }
-  // Text results are stored pre-encoded with the chosen download encoding.
-  it.blob = await encodeTextBlob(res.text, downloadEncoding);
+  it.bytes = await encodeTextBytes(res.text, downloadEncoding);
   it.outName = await convertedFileName(it.file.name, ext);
   it.status = 'done';
 }
 
-async function processBatchEpub(it, prefix) {
+async function processBatchBinary(it, prefix) {
   const buf = await it.file.arrayBuffer();
-  const meta = await runJob({ kind: 'epub-inspect', buffer: buf.slice(0) }, {}, true);
-  if (!meta.totalChars || !meta.headText.trim()) { it.status = 'noop'; it.message = '空書，冇文字內容'; return; }
+  const meta = await runJob({ kind: 'preview', buffer: buf.slice(0), name: it.file.name }, {}, true);
+  if (!meta.totalChars || !meta.headText.trim()) { it.status = 'noop'; it.message = '冇文字內容'; return; }
   if (!meta.hanCount) { it.status = 'noop'; it.message = '冇中文字'; return; }
   const res = await runJob(
-    { kind: 'epub', buffer: buf.slice(0), config: openccConfig, direction },
-    { onProgress: batchProgressHandler(it, prefix), onStage: stageHandler({ quiet: true }) },
+    { kind: 'file', buffer: buf.slice(0), name: it.file.name, ...settings() },
+    { onStage: stageHandler({ quiet: true }) },
     true
   );
-  if (res.changedDocs === 0) { it.status = 'noop'; it.message = '已經係目標文字'; return; }
-  it.blob = res.blob; // EPUB stays UTF-8 inside, encoding picker doesn't apply
-  it.outName = await convertedFileName(it.file.name, '.epub');
+  if (!res.changed) { it.status = 'noop'; it.message = '已經係目標文字'; return; }
+  it.bytes = new Uint8Array(res.buffer);
+  it.outName = await convertedFileName(it.file.name, it.ext);
   it.status = 'done';
 }
 
@@ -837,7 +1069,7 @@ async function handleBatch(files) {
   if (busy || batchRunning) return;
   batchItems = files.map((f) => ({
     file: f, ext: extOf(f.name), status: 'pending', pct: null,
-    message: '', blob: null, outName: '', li: null, statusEl: null, dlBtn: null
+    message: '', bytes: null, outName: '', li: null, statusEl: null, dlBtn: null
   }));
   const usedNames = new Set();
   buildBatchRows();
@@ -855,12 +1087,10 @@ async function handleBatch(files) {
       try {
         if (it.file.size > MAX_FILE_BYTES) throw new Error('檔案太大（限 20MB）');
         if (!ACCEPT_EXTS.includes(it.ext)) throw new Error('唔支援呢個格式：' + it.ext);
-        if (it.ext === '.epub') await processBatchEpub(it, prefix);
+        if (BINARY_EXTS.includes(it.ext)) await processBatchBinary(it, prefix);
         else await processBatchText(it, prefix);
-        // De-dupe output names across the batch (a-converted.txt, (2), (3)…)
         if (it.status === 'done' && it.outName) it.outName = uniqueZipName(it.outName, usedNames);
       } catch (e) {
-        // REAL error, kept on the row verbatim (e.g. the EPUB DRM message).
         it.status = 'error';
         it.message = e && e.message ? e.message : String(e);
       }
@@ -878,19 +1108,20 @@ async function handleBatch(files) {
     batchSummaryEl.textContent = summary;
     if (done > 0) setDone(summary + (done > 1 ? ' — 㩒「全部下載 (.zip)」一次過攞晒' : ''));
     else if (err > 0 && noop === 0) setProgressError(summary);
-    else showInfoBanner('⚠ ' + summary);
+    else showBanner('⚠ ' + summary);
   }
 }
 
 async function downloadAllZip() {
-  const done = batchItems.filter((i) => i.status === 'done' && i.blob);
+  const done = batchItems.filter((i) => i.status === 'done' && i.bytes);
   if (!done.length) return;
-  const JSZip = (await import('jszip')).default; // lazy — only on demand
-  const zip = new JSZip();
+  // fflate — the same zip plumbing the lib uses; JSZip is gone.
+  const { zipSync } = await import('fflate');
+  const entries = {};
   const used = new Set();
-  for (const it of done) zip.file(uniqueZipName(it.outName, used), it.blob);
-  const blob = await zip.generateAsync({ type: 'blob' });
-  downloadBlob(blob, 'converted-files.zip');
+  for (const it of done) entries[uniqueZipName(it.outName, used)] = it.bytes;
+  const zipped = zipSync(entries);
+  downloadBlob(new Blob([zipped], { type: 'application/zip' }), 'converted-files.zip');
 }
 if (downloadZipBtn) {
   downloadZipBtn.addEventListener('click', () => {
@@ -898,7 +1129,7 @@ if (downloadZipBtn) {
   });
 }
 
-// One file = the classic single-file flow; several = batch mode.
+// One file = the single-file flow; several = batch mode.
 function dispatchFiles(files) {
   if (!files || files.length === 0) return;
   if (files.length === 1) handleFile(files[0]);
@@ -915,8 +1146,60 @@ const drop = $('drop');
 ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
 drop.addEventListener('drop', (e) => dispatchFiles([...(e.dataTransfer.files || [])]));
 
-// Initial action states (download/copy disabled until a result exists).
+// Whole-window drag-drop: an overlay appears while files hover anywhere
+// on the page; dropping anywhere dispatches the same flows.
+const dragOverlay = $('dragOverlay');
+let dragDepth = 0;
+window.addEventListener('dragenter', (e) => {
+  if (!e.dataTransfer || ![...e.dataTransfer.types].includes('Files')) return;
+  e.preventDefault();
+  dragDepth++;
+  dragOverlay.hidden = false;
+});
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('dragleave', (e) => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dragOverlay.hidden = true;
+});
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  dragOverlay.hidden = true;
+  dispatchFiles([...(e.dataTransfer.files || [])]);
+});
+// Paste files straight from the clipboard (e.g. copied in a file manager).
+window.addEventListener('paste', (e) => {
+  const files = [...(e.clipboardData ? e.clipboardData.files : [])];
+  if (files.length) {
+    e.preventDefault();
+    dispatchFiles(files);
+  }
+});
+
+// ---- keyboard shortcuts ------------------------------------------------------------------------------
+window.addEventListener('keydown', (e) => {
+  const mod = e.ctrlKey || e.metaKey;
+  if (!mod) return;
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    doConvert();
+  } else if (e.shiftKey && (e.key === 'C' || e.key === 'c')) {
+    if (resultPayload && resultPayload.kind === 'text') {
+      e.preventDefault();
+      copyAll($('copy'));
+    }
+  } else if (e.shiftKey && (e.key === 'S' || e.key === 's')) {
+    e.preventDefault();
+    doSwap();
+  }
+});
+
+// ---- init ------------------------------------------------------------------------------------------------
+libStatus.textContent = '字庫懶載入 · 轉換嗰陣先載入要用嗰個';
+renderOutput();
+renderHistory();
 refreshActions();
+updateCounts();
 
 // PWA: register the service worker for offline use (public/sw.js:
 // network-first for the page so deploys land immediately, cache fallback

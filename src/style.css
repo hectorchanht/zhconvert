@@ -85,7 +85,7 @@ button { font: inherit; }
 .batchlist { list-style: none; margin: 0; padding: 0; }
 .batchlist li { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 14px; flex-wrap: wrap; }
 .batchlist li:last-child { border-bottom: 0; }
-.bname { font-weight: 600; word-break: break-all; }
+.bname { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bsize { color: var(--muted); font-size: 13px; }
 .bstatus { margin-left: auto; font-size: 13px; }
 .bstatus.ok { color: var(--c-new); font-weight: 600; }
@@ -105,3 +105,53 @@ button { font: inherit; }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 .foot { margin-top: 24px; color: var(--muted); font-size: 13px; text-align: center; }
 code { font-family: "IBM Plex Mono", monospace; }
+
+/* ---- v2 additions ---------------------------------------------------------- */
+.privacy { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; font-size: 14px; margin: 14px 0 0; }
+.swapbtn { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 999px; padding: 8px 16px; cursor: pointer; font-size: 14px; white-space: nowrap; }
+.adv { border: 1px solid var(--line); border-radius: 16px; padding: 10px 16px; margin-bottom: 16px; background: var(--surface); }
+.adv summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.advrow { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 10px; }
+.advrow .grow { flex: 1 1 260px; }
+.advrow input[type="text"] { font: inherit; font-size: 14px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 999px; padding: 7px 12px; flex: 1; min-width: 0; }
+.banner { display: flex; align-items: flex-start; gap: 10px; background: color-mix(in srgb, var(--accent) 14%, var(--surface)); border: 1px solid var(--accent); border-radius: 12px; padding: 10px 14px; font-size: 14px; margin-bottom: 16px; }
+.banner span { flex: 1; min-width: 0; }
+.bannerx { border: 0; background: transparent; color: var(--ink); cursor: pointer; font-size: 14px; padding: 0 2px; }
+.filecard { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 12px 16px; margin-bottom: 16px; }
+.fc-main { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.fc-name { font-weight: 700; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.fc-meta { color: var(--muted); font-size: 13px; }
+.fc-status { font-size: 13px; font-weight: 600; }
+.fc-actions { display: flex; gap: 8px; }
+.fc-actions button { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 999px; padding: 8px 18px; cursor: pointer; }
+.fc-actions button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+.outview { width: 100%; min-height: 280px; max-height: 560px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; padding: 12px; font-size: 15px; background: var(--bg); color: var(--ink); line-height: 1.6; overflow-wrap: anywhere; }
+.outview mark { background: color-mix(in srgb, var(--c-new) 32%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
+.outplaceholder { color: var(--muted); }
+.filenote { color: var(--muted); font-size: 13px; margin: 6px 0; }
+.chip { display: inline-block; font-size: 12px; font-weight: 600; color: var(--accent-ink); background: var(--accent); border-radius: 999px; padding: 1px 10px; vertical-align: 2px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panehead-r { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+.viewseg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.viewseg button { border: 0; background: transparent; color: var(--muted); padding: 3px 10px; cursor: pointer; font-size: 12px; }
+.viewseg button.on { background: var(--accent); color: var(--accent-ink); font-weight: 700; }
+.history { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; margin-top: 16px; }
+.historylist { list-style: none; margin: 0; padding: 0; }
+.historylist li { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 14px; }
+.historylist li:last-child { border-bottom: 0; }
+.hmain { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.htime { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.historylist button, .mini { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 999px; padding: 4px 14px; cursor: pointer; font-size: 13px; }
+.faq { margin-top: 28px; }
+.faq h2 { font-size: 19px; margin: 0 0 8px; }
+.faq details { border-bottom: 1px solid var(--line); padding: 10px 0; }
+.faq summary { cursor: pointer; font-weight: 600; font-size: 15px; }
+.faq p { color: var(--muted); font-size: 14px; margin: 8px 0 2px; }
+.dragoverlay { position: fixed; inset: 0; z-index: 50; background: color-mix(in srgb, var(--bg) 78%, transparent); display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.dragoverlay span { border: 3px dashed var(--accent); border-radius: 20px; padding: 28px 36px; font-size: 20px; font-weight: 700; background: var(--surface); max-width: calc(100% - 32px); text-align: center; }
+.dragoverlay[hidden] { display: none; }
+.keys kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; padding: 0 6px; font-family: inherit; font-size: 12px; background: var(--surface); }
+@media (max-width: 760px) {
+  .outview { min-height: 220px; }
+  .fc-actions { width: 100%; }
+  .fc-actions button { flex: 1; }
+}
