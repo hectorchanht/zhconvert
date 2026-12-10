@@ -1,0 +1,22 @@
+{
+  "$schema-note": "Props for the ONE shared Dawn chrome (https://dawnstudio.app/lib/dawn-chrome/v1/dawn-chrome.mjs). Edit here, then `node scripts/dawn-chrome.mjs sync`; CI runs `check`. vite.config.js keeps the three regions byte-for-byte in the build.",
+  "brand": {
+    "name": "Dawn ZhConvert",
+    "logo": "/logo.png",
+    "href": "/"
+  },
+  "accent": "var(--accent)",
+  "line": "var(--line)",
+  "maxWidth": "none",
+  "inset": "0",
+  "header": {
+    "actions": "<div class=\"topside\"><div class=\"sub\">簡繁轉換 · Dawn Studio</div><button id=\"themeToggle\" class=\"themebtn\" type=\"button\" aria-label=\"切換主題（目前：深色）\">主題：深色</button></div>"
+  },
+  "footer": {
+    "tagline": "<strong>Dawn ZhConvert</strong> · Powered by <code>@dawn-studio/zh-convert</code> · <a href=\"/api/\">API / MCP</a></p><p class=\"keys\">快捷鍵：<kbd>Ctrl/⌘ + Enter</kbd> 立即轉換 · <kbd>Ctrl/⌘ + Shift + C</kbd> 複製結果 · <kbd>Ctrl/⌘ + Shift + S</kbd> 交換</p><p><a href=\"https://dawnstudio.app/#manifesto\" rel=\"noopener\">Dawn 嘅軟件由一位 creator 為自己而起、畀全世界免費用 — 冇廣告、唔賣數據、基本功能永遠免費。代天而行，願你離苦得樂。</a>",
+    "links": []
+  },
+  "pages": [
+    "index.html"
+  ]
+}

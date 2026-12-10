@@ -54,16 +54,42 @@
     })();
   </script>
   <link rel="stylesheet" href="/src/style.css" />
+<!--dawn-chrome:style-->
+<style data-dawn-chrome="style" data-v="1">
+header.dawn-header[data-dawn-chrome],footer.dawn-footer[data-dawn-chrome]{box-sizing:border-box;display:block;position:relative;width:100%;max-width:none;min-height:0;margin:0;padding:14px var(--dawn-pad,20px);background:var(--dawn-bg,transparent);color:inherit;font:inherit;border:0;flex:none}
+header.dawn-header[data-dawn-chrome]{margin-bottom:var(--dawn-gap,0);border-bottom:1px solid var(--dawn-line,color-mix(in srgb,currentColor 14%,transparent))}
+header.dawn-header--fixed[data-dawn-chrome]{position:fixed;top:0;left:0;right:0;z-index:50;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+header.dawn-header--sticky[data-dawn-chrome]{position:sticky;top:0;z-index:50;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.dawn-header__inner,.dawn-footer__inner{max-width:var(--dawn-max,1080px);margin:0 auto}
+.dawn-header__inner{display:flex;align-items:center;flex-wrap:wrap;gap:10px 22px;min-height:44px}
+.dawn-header[data-dawn-chrome] .dawn-header__brand{display:inline-flex;align-items:center;gap:10px;margin-right:auto;color:inherit;font-weight:800;letter-spacing:.02em;text-decoration:none;white-space:nowrap}
+.dawn-header__brand img{width:32px;height:32px;border-radius:8px;flex:none}
+.dawn-header__nav{display:flex;flex-wrap:wrap;gap:6px 18px;margin:0;padding:0}
+.dawn-header[data-dawn-chrome] .dawn-header__nav a{color:inherit;opacity:.75;font-weight:600;text-decoration:none;white-space:nowrap}
+.dawn-header[data-dawn-chrome] .dawn-header__nav a:hover,.dawn-header[data-dawn-chrome] .dawn-header__nav a:focus-visible{opacity:1;color:var(--dawn-accent,inherit)}
+.dawn-header__actions{display:flex;align-items:center;gap:8px}
+@media (max-width:640px){.dawn-header__nav{order:3;width:100%;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}}
+footer.dawn-footer[data-dawn-chrome]{margin-top:48px;padding-top:26px;padding-bottom:40px;border-top:1px solid var(--dawn-line,color-mix(in srgb,currentColor 14%,transparent));font-size:.875rem;line-height:1.6}
+.dawn-footer__inner{display:flex;flex-direction:column;gap:10px}
+.dawn-footer[data-dawn-chrome] p{margin:0;color:inherit}
+.dawn-footer__links,.dawn-footer__fleet{display:flex;flex-wrap:wrap;gap:4px 16px;margin:0;padding:0}
+.dawn-footer[data-dawn-chrome] a{color:inherit;opacity:.75;text-decoration:none}
+.dawn-footer[data-dawn-chrome] a:hover,.dawn-footer[data-dawn-chrome] a:focus-visible{opacity:1;color:var(--dawn-accent,inherit)}
+.dawn-footer[data-dawn-chrome] .dawn-footer__fleet a:first-child{font-weight:700;opacity:.9}
+.dawn-footer[data-dawn-chrome] .dawn-footer__legal{opacity:.6}
+</style>
+<!--/dawn-chrome:style-->
 </head>
 <body>
   <div class="page">
-    <header class="top">
-      <div class="brand"><img class="brandlogo" src="/logo.png" alt="ZhConvert logo" width="40" height="40" /> Dawn ZhConvert</div>
-      <div class="topside">
-        <div class="sub">簡繁轉換 · Dawn Studio</div>
-        <button id="themeToggle" class="themebtn" type="button" aria-label="切換主題（目前：深色）">主題：深色</button>
-      </div>
-    </header>
+    <!--dawn-chrome:header-->
+<header class="dawn-header" data-dawn-chrome="header" style="--dawn-accent:var(--accent);--dawn-max:none;--dawn-pad:0;--dawn-line:var(--line)">
+  <div class="dawn-header__inner">
+    <a class="dawn-header__brand" href="/" aria-label="Dawn ZhConvert home"><img src="/logo.png" alt="" width="32" height="32"><span>Dawn ZhConvert</span></a>
+    <div class="dawn-header__actions"><div class="topside"><div class="sub">簡繁轉換 · Dawn Studio</div><button id="themeToggle" class="themebtn" type="button" aria-label="切換主題（目前：深色）">主題：深色</button></div></div>
+  </div>
+</header>
+<!--/dawn-chrome:header-->
 
     <p class="privacy" role="note">🔒 <strong>全程本地轉換</strong>：你嘅文字同檔案只會喺你嘅瀏覽器入面處理，<strong>唔會上載去任何伺服器</strong>。免費 · 唔使註冊 · 每個檔案上限 20MB。</p>
 
@@ -221,11 +247,15 @@
       </details>
     </section>
 
-    <footer class="foot">
-      <span>Powered by <code>@dawn-studio/zh-convert</code> · Dawn Studio · <a href="/api/" style="color:inherit;text-decoration:underline">API / MCP</a></span><br />
-      <span class="keys">快捷鍵：<kbd>Ctrl/⌘ + Enter</kbd> 立即轉換 · <kbd>Ctrl/⌘ + Shift + C</kbd> 複製結果 · <kbd>Ctrl/⌘ + Shift + S</kbd> 交換</span><br />
-      <a href="https://dawnstudio.app/#manifesto" style="color:inherit;text-decoration:underline">Dawn 嘅軟件由一位 creator 為自己而起、畀全世界免費用 — 冇廣告、唔賣數據、基本功能永遠免費。代天而行，願你離苦得樂。</a>
-    </footer>
+    <!--dawn-chrome:footer-->
+<footer class="dawn-footer" data-dawn-chrome="footer" style="--dawn-accent:var(--accent);--dawn-max:none;--dawn-pad:0;--dawn-line:var(--line)">
+  <div class="dawn-footer__inner">
+    <p class="dawn-footer__product"><strong>Dawn ZhConvert</strong> · Powered by <code>@dawn-studio/zh-convert</code> · <a href="/api/">API / MCP</a></p><p class="keys">快捷鍵：<kbd>Ctrl/⌘ + Enter</kbd> 立即轉換 · <kbd>Ctrl/⌘ + Shift + C</kbd> 複製結果 · <kbd>Ctrl/⌘ + Shift + S</kbd> 交換</p><p><a href="https://dawnstudio.app/#manifesto" rel="noopener">Dawn 嘅軟件由一位 creator 為自己而起、畀全世界免費用 — 冇廣告、唔賣數據、基本功能永遠免費。代天而行，願你離苦得樂。</a></p>
+    <nav class="dawn-footer__fleet" aria-label="Dawn Studio"><a href="https://dawnstudio.app/">Dawn Studio</a><a href="https://dawnstudio.app/apps">Apps</a><a href="https://dawnstudio.app/games">Games</a><a href="https://dawnstudio.app/open">Open Series</a><a href="https://dawnstudio.app/blog">Blog</a><a href="https://dawnstudio.app/changelog">Changelog</a><a href="https://dawnstudio.app/privacy">Privacy</a></nav>
+    <p class="dawn-footer__legal">© 2026 Dawn Studio · Built in the open by one human + AI</p>
+  </div>
+</footer>
+<!--/dawn-chrome:footer-->
   </div>
   <div class="dragoverlay" id="dragOverlay" hidden><span>放手，檔案會即刻轉換</span></div>
   <script type="module" src="/src/main.js"></script>

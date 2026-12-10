@@ -1,0 +1,22 @@
+name: dawn-chrome
+# The ONE shared Dawn header/footer: fails when this repo's chrome drifts from
+# https://dawnstudio.app/lib/dawn-chrome/v1/dawn-chrome.mjs (fetched, never vendored),
+# or when the Vite build stops serving the regions verbatim.
+on: [push, pull_request]
+jobs:
+  chrome:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Dawn Chrome check (source)
+        run: node scripts/dawn-chrome.mjs check
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Dawn Chrome check (built dist/index.html)
+        run: |
+          mkdir -p /tmp/built && cp dawn-chrome.json /tmp/built/ && cp dist/index.html /tmp/built/
+          curl -fsS https://dawnstudio.app/lib/dawn-chrome/v1/dawn-chrome.mjs -o /tmp/dc.mjs
+          node /tmp/dc.mjs check /tmp/built | tee /tmp/out.txt; grep -q 'dawn-chrome: OK' /tmp/out.txt
