@@ -71,7 +71,10 @@
     <h1>ZhConvert API &amp; MCP<span class="en">Document-level Simplified ⇄ Traditional Chinese conversion — MCP server &amp; hosted REST API</span></h1>
     <p class="lede">唔止係逐字轉換，而係<strong>成份文件</strong>轉換：格式、結構、排版原封不動，淨係轉應該轉嘅文字。兩個接入方式：<strong>MCP server 而家即用</strong>；hosted REST API 開發中，開放 waitlist 登記。</p>
 
-    <section class="card">
+    <!-- design-lint T17 (conv-463) opt-out: /api/ is the detail page itself — these
+         .card sections are full reference text (install command, config), not
+         previews of something elsewhere, so clamping them would hide the content. -->
+    <section class="card" data-design-lint="skip">
       <h2>MCP Server — 而家即用</h2>
       <p><strong>zhconvert-mcp</strong> 係俾 Claude 同其他 AI 工具直接用嘅 MCP server：喺對話入面即刻做簡繁轉換，用齊 <strong>14 個 OpenCC configs</strong>（含香港／台灣地區詞彙），本地行、唔經第三方 server。</p>
       <p>安裝／行起（install &amp; run）：</p>
@@ -88,7 +91,7 @@
       <p>套件頁：<a href="https://www.npmjs.com/package/zhconvert-mcp" target="_blank" rel="noopener">npmjs.com/package/zhconvert-mcp</a></p>
     </section>
 
-    <section class="card">
+    <section class="card" data-design-lint="skip">
       <h2>Hosted REST API 做啲乜</h2>
       <ul class="points">
         <li><strong>文件級轉換，保留格式</strong> — EPUB 電子書成本轉、Word/Excel/PowerPoint 只轉文字唔郁排版、字幕（SRT / VTT / LRC / ASS）只轉對白唔掂時間軸、JSON 只轉字串值唔郁結構。<span class="en">EPUB, Word/Excel/PowerPoint, subtitles &amp; JSON converted in place — structure untouched.</span></li>
