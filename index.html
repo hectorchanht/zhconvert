@@ -162,7 +162,18 @@
     <main class="grid">
       <div class="pane">
         <div class="panehead"><span>輸入</span><span class="count" id="inCount">0 字</span></div>
-        <textarea id="input" placeholder="貼上要轉換嘅文字，打字／貼上就會即時轉換…&#10;&#10;例：&#10;简体中文&#10;周杰伦的软件和视频&#10;&#10;或拖入字幕檔、Word、Excel、EPUB 電子書"></textarea>
+        <!-- Sample input is Simplified on purpose; a placeholder attribute cannot carry lang, so the hint is an
+             overlay whose sample is marked lang="zh-Hans" (endonym/sample rule, zh-leak-lint). Shown only while empty. -->
+        <div class="inputwrap">
+          <textarea id="input" placeholder=" " aria-describedby="inputHint"></textarea>
+          <div class="inputhint" id="inputHint">貼上要轉換嘅文字，打字／貼上就會即時轉換…
+
+例：
+<span lang="zh-Hans">简体中文
+周杰伦的软件和视频</span>
+
+或拖入字幕檔、Word、Excel、EPUB 電子書</div>
+        </div>
         <div class="row">
           <button id="convert" class="primary">立即轉換</button>
           <button id="clear">清空</button>
@@ -213,7 +224,7 @@
       </details>
       <details>
         <summary>「地區變體」同「保護詞彙」係咩？</summary>
-        <p>地區變體係 OpenCC 嘅地區 config：除咗轉字，仲會轉埋地區詞彙（例如 s2twp：鼠标→滑鼠、软件→軟體；tw2sp：軟體→软件）。保護詞彙係你指定唔准轉嘅詞（人名、地名、專有名詞），引擎會原封不動保留，喺「進階設定」入面填。</p>
+        <p>地區變體係 OpenCC 嘅地區 config：除咗轉字，仲會轉埋地區詞彙（例如 s2twp：<span lang="zh-Hans">鼠标</span>→滑鼠、<span lang="zh-Hans">软件</span>→軟體；tw2sp：軟體→<span lang="zh-Hans">软件</span>）。保護詞彙係你指定唔准轉嘅詞（人名、地名、專有名詞），引擎會原封不動保留，喺「進階設定」入面填。</p>
       </details>
       <details>
         <summary>舊編碼（GBK／Big5）嘅檔案得唔得？</summary>

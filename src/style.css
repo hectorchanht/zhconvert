@@ -58,6 +58,10 @@ body { margin: 0; background: var(--bg); color: var(--ink); font-family: "DM San
 .panehead { display: flex; justify-content: space-between; font-weight: 700; margin-bottom: 8px; }
 .count { color: var(--muted); font-weight: 400; font-size: 13px; }
 textarea { width: 100%; min-height: 280px; resize: vertical; border: 1px solid var(--line); border-radius: 12px; padding: 12px; font-size: 15px; background: var(--bg); color: var(--ink); font-family: inherit; }
+/* Input hint overlay: stands in for the placeholder so its Simplified sample can carry lang="zh-Hans". */
+.inputwrap { position: relative; display: flex; flex-direction: column; }
+.inputhint { position: absolute; top: 13px; left: 13px; right: 13px; bottom: 13px; pointer-events: none; white-space: pre-line; font-size: 15px; line-height: normal; color: var(--muted); overflow: hidden; }
+.inputwrap textarea:not(:placeholder-shown) + .inputhint { display: none; }
 .row { display: flex; gap: 8px; margin-top: 10px; }
 button { font: inherit; }
 .row button { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 999px; padding: 8px 18px; cursor: pointer; }
