@@ -18,7 +18,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   deploy:
-    name: deploy
+    # Only main carries the deploy signal: a branch run (tests + build, nothing
+    # deployed) on the same commit must never read as a green deploy.
+    name: ${{ github.ref == 'refs/heads/main' && 'deploy' || 'build-verify' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
