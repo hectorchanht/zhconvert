@@ -1,0 +1,11 @@
+{
+ "_doc": "Non-schema stores of this repo (platform-separation gate, agent-board tools/platform-separation; canon Dawn-App-Playbook §A). One line per store found in shipped code. Each store takes one verdict: \"ok\": \"<why it holds no platform data>\", \"single\": \"<platform>\", or \"source\": {\"field\": \"source\", \"required\": true} / {\"keyPrefix\": \"uid\", \"sep\": \":\"}. Dawn shared-layer stores live in shared-stores.json, not here. Re-draft: node tools/platform-separation/gate.js declare <repo>.",
+ "stores": [
+ {"kind":"localStorage","name":"zhconvert:theme","file":"src/main.js:45","ok":"UI theme preference"},
+ {"kind":"localStorage","name":"zhconvert:direction","file":"src/main.js:45","ok":"converter setting preference (own config)"},
+ {"kind":"localStorage","name":"zhconvert:config","file":"src/main.js:45","ok":"converter setting preference (own config)"},
+ {"kind":"localStorage","name":"zhconvert:encoding","file":"src/main.js:45","ok":"converter setting preference (own config)"},
+ {"kind":"localStorage","name":"zhconvert:protect","file":"src/main.js:45","ok":"converter setting preference (own config)"},
+ {"kind":"localStorage","name":"zhconvert:history","file":"src/main.js:494","ok":"user's own recent conversion history (local text)"}
+ ]
+}
