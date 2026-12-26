@@ -31,9 +31,11 @@
   }
 }
 * { box-sizing: border-box; }
+/* `hidden` always wins: any class that sets display would otherwise show the box. */
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--ink); font-family: "DM Sans","Noto Sans TC",system-ui,sans-serif; line-height: 1.55; }
 .page { width: min(100% - 32px, 1060px); margin-inline: auto; padding-bottom: 48px; }
-.top { display: flex; align-items: baseline; justify-content: space-between; padding: 28px 0 8px; border-bottom: 1px solid var(--line); }
+.top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 12px; padding: 28px 0 8px; border-bottom: 1px solid var(--line); }
 .brand { font-size: 24px; font-weight: 700; display: flex; align-items: center; gap: 10px; }
 .brandlogo { width: 40px; height: 40px; border-radius: 10px; display: block; }
 .sub { color: var(--muted); font-size: 14px; }
@@ -150,7 +152,6 @@ code { font-family: "IBM Plex Mono", monospace; }
 .faq p { color: var(--muted); font-size: 14px; margin: 8px 0 2px; }
 .dragoverlay { position: fixed; inset: 0; z-index: 50; background: color-mix(in srgb, var(--bg) 78%, transparent); display: flex; align-items: center; justify-content: center; pointer-events: none; }
 .dragoverlay span { border: 3px dashed var(--accent); border-radius: 20px; padding: 28px 36px; font-size: 20px; font-weight: 700; background: var(--surface); max-width: calc(100% - 32px); text-align: center; }
-.dragoverlay[hidden] { display: none; }
 .keys kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; padding: 0 6px; font-family: inherit; font-size: 12px; background: var(--surface); }
 @media (max-width: 760px) {
   .outview { min-height: 220px; }
