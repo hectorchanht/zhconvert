@@ -61,7 +61,7 @@
       <div class="brand"><img class="brandlogo" src="/logo.png" alt="ZhConvert logo" width="40" height="40" /> Dawn ZhConvert</div>
       <div class="topside">
         <div class="sub">簡繁轉換 · Dawn Studio</div>
-        <button id="themeToggle" class="themebtn" type="button" aria-label="切換主題（目前：深色）">主題：深色</button>
+        <button id="themeToggle" class="btn btn-sm" type="button" aria-label="切換主題（目前：深色）">主題：深色</button>
       </div>
     </header>
 
@@ -73,7 +73,7 @@
         <button data-dir="s2t" role="radio" aria-checked="false">簡 → 繁</button>
         <button data-dir="t2s" role="radio" aria-checked="false">繁 → 簡</button>
       </div>
-      <button id="swap" class="swapbtn" type="button" title="將結果搬去輸入，再轉返轉頭（Ctrl+Shift+S）">⇄ 交換</button>
+      <button id="swap" class="btn btn-md" type="button" title="將結果搬去輸入，再轉返轉頭（Ctrl+Shift+S）">⇄ 交換</button>
       <label class="cfgwrap">地區變體
         <select id="config" aria-label="OpenCC config（地區變體）">
           <option value="" selected>跟方向掣（預設引擎）</option>
@@ -146,8 +146,8 @@
         <span class="fc-status" id="fcStatus"></span>
       </div>
       <div class="fc-actions">
-        <button id="fcDownload" class="primary" disabled>下載轉換結果</button>
-        <button id="fcRemove" type="button">移除</button>
+        <button id="fcDownload" class="btn primary" disabled>下載轉換結果</button>
+        <button id="fcRemove" class="btn" type="button">移除</button>
       </div>
     </section>
 
@@ -155,7 +155,7 @@
       <div class="batchhead"><span>批量轉換</span><span class="count" id="batchSummary"></span></div>
       <ul class="batchlist" id="batchList"></ul>
       <div class="row">
-        <button id="downloadZip" class="primary" disabled>全部下載 (.zip)</button>
+        <button id="downloadZip" class="btn primary" disabled>全部下載 (.zip)</button>
       </div>
     </section>
 
@@ -175,8 +175,8 @@
 或拖入字幕檔、Word、Excel、EPUB 電子書</div>
         </div>
         <div class="row">
-          <button id="convert" class="primary">立即轉換</button>
-          <button id="clear">清空</button>
+          <button id="convert" class="btn primary">立即轉換</button>
+          <button id="clear" class="btn">清空</button>
         </div>
       </div>
       <div class="pane">
@@ -196,14 +196,14 @@
           <div class="difflist" id="diffList"></div>
         </details>
         <div class="row">
-          <button id="download" class="primary">下載</button>
-          <button id="copy">複製全文</button>
+          <button id="download" class="btn primary">下載</button>
+          <button id="copy" class="btn">複製全文</button>
         </div>
       </div>
     </main>
 
     <section class="history" id="historyBox" hidden>
-      <div class="batchhead"><span>最近轉換</span><button id="historyClear" class="mini" type="button">清除紀錄</button></div>
+      <div class="batchhead"><span>最近轉換</span><button id="historyClear" class="btn btn-xs" type="button">清除紀錄</button></div>
       <ul class="historylist" id="historyList"></ul>
       <p class="hint">紀錄只存喺你嘅瀏覽器，唔會上載。㩒一㩒可以還原文字轉換嘅內容。</p>
     </section>

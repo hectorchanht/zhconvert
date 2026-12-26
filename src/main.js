@@ -522,6 +522,7 @@ function renderHistory() {
     li.append(main, time);
     if (h.type === 'text' && h.inText != null) {
       const b = document.createElement('button');
+      b.className = 'btn btn-xs';
       b.type = 'button';
       b.textContent = '還原';
       b.addEventListener('click', () => restoreHistory(h));
@@ -1014,6 +1015,7 @@ function updateBatchRow(it) {
     s.classList.add('ok'); s.textContent = '完成 ✓';
     if (it.bytes && !it.dlBtn) {
       const b = document.createElement('button');
+      b.className = 'btn btn-xs';
       b.type = 'button';
       b.textContent = '下載';
       b.addEventListener('click', () => downloadBlob(new Blob([it.bytes]), it.outName));
