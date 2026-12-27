@@ -1,7 +1,9 @@
 # ZhConvert
 
-**Dawn Studio's own Traditional → Simplified Chinese converter** — every conversion runs on Dawn's own `@dawn-studio/zh-convert` library.
+**[繁體中文](README.md) | [English](README.en.md)**
 
-Live: https://zhconvert.dawnstudio.app
+**Dawn Studio 自家的繁體 → 簡體中文轉換器**：每次轉換均由 Dawn 自家的 `@dawn-studio/zh-convert` library 執行。
 
-Vite app: `index.html` + `src/` is the source; `dist/` is build output (gitignored). Built in the open by one human + AI — Dawn Studio.
+線上版本：https://zhconvert.dawnstudio.app
+
+Vite app：`index.html` + `src/` 為原始碼；`dist/` 為 build 產物（已 gitignore）。由一個人類 + AI 公開建造，Dawn Studio 出品。
