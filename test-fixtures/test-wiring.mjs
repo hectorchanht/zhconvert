@@ -102,6 +102,9 @@ console.log('— 4. protected words + config localisation —');
     {}
   );
   assert(r.text === '软件和硬體', 'protected word 软件 survives, the rest converts (got: ' + r.text + ')');
+  // conv-688/689: 占 is in the library's block list and shares a line with an ASS style block.
+  const ass = await processJob({ kind: 'text', text: '{\\fn微软雅黑}占卜头发', ext: '.ass', config: '', direction: 's2t' }, {});
+  assert(ass.text === '{\\fn微软雅黑}占卜頭髮', 'ass: 占 stays, the style block on its line survives (got: ' + ass.text + ')');
   const r2 = await processJob({ kind: 'text', text: '鼠标', ext: '.txt', config: 's2twp', direction: 'auto' }, {});
   assert(r2.text === '滑鼠', 's2twp localises 鼠标→滑鼠 (got: ' + r2.text + ')');
 }
