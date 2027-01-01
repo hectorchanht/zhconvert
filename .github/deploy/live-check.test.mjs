@@ -37,3 +37,11 @@ test('drift (other bundle, missing file, unreachable origin) fails', async () =>
   const down = await checkOrigin(out(), 'https://x.test', async () => { throw new Error('down') })
   assert.equal(down.misses.length, 3)
 })
+
+// This repo builds with Vite `base: './'`, so the built page names its files as ./assets/…
+// `todo` = the correct behaviour is asserted and reported, but does not fail the run until
+// live-check.mjs is fixed (found 2027-01-01, .planning/audits/coverage-2027-01-01.md).
+const RELATIVE = '<script type="module" crossorigin src="./assets/a.js"></script><link rel="stylesheet" crossorigin href="./_app/b.css">'
+test('relative ./assets links (this repo\'s own build) are checked too', { todo: 'shellFiles only matches links that start with /' }, () => {
+  assert.deepEqual(shellFiles(RELATIVE), ['/', '/_app/b.css', '/assets/a.js'])
+})

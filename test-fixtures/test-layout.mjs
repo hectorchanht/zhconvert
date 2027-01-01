@@ -2,12 +2,12 @@
 //   1. an element with the `hidden` attribute is never displayed (a class with
 //      `display: flex` beats the browser's own [hidden] rule);
 //   2. nothing makes the page wider than the screen, or is cut off by its edge.
-// Reading the CSS cannot show either, so this renders the page. Uses the installed Chrome
-// (GitHub's ubuntu runners ship it); CHROME_PATH points it at another binary.
+// Reading the CSS cannot show either, so this renders the page. Chrome setup:
+// browser-harness.mjs.
 // LAYOUT_URL=https://zhconvert.dawnstudio.app checks a deployed copy instead of this tree.
-import { chromium } from 'playwright-core';
 import { createServer } from 'vite';
 import { fileURLToPath } from 'node:url';
+import { launchChrome, localContext } from './browser-harness.mjs';
 
 let fail = 0;
 const check = (ok, msg) => { console.log(`  ${ok ? 'ok' : 'FAIL'}  ${msg}`); if (!ok) fail++; };
@@ -39,15 +39,11 @@ const audit = () => {
   };
 };
 
-const browser = await chromium.launch(process.env.CHROME_PATH
-  ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
+const browser = await launchChrome();
 try {
   const open = async (path, theme) => {
-    const context = await browser.newContext({ viewport: { width: 320, height: 720 }, serviceWorkers: 'block' });
-    // Only the page's own files: no analytics events from a test run.
-    await context.route((url) => url.origin !== origin, (route) => route.abort());
+    const context = await localContext(browser, origin, { viewport: { width: 320, height: 720 }, serviceWorkers: 'block' });
     if (theme) await context.addInitScript((t) => localStorage.setItem('zhconvert:theme', t), theme);
-    context.setDefaultTimeout(10000);
     const page = await context.newPage();
     await page.goto(origin + path, { waitUntil: 'load' });
     return page;
